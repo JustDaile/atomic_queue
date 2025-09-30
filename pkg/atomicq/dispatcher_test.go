@@ -1,4 +1,4 @@
-package pkg_test
+package atomicq_test
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/justdaile/atomic_queue/pkg"
+	"bitbucket.org/Justdaile/atomic_queue/pkg/atomicq"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -39,7 +39,7 @@ func (t *TestTask) Dispatch(ctx context.Context) chan any {
 }
 
 func TestAtomicDispatcher_Basic(t *testing.T) {
-	queue := pkg.NewAtomicQueue[pkg.Dispatchable[any]]()
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any]]()
 
 	// Test initial state
 	assert.Equal(t, 0, queue.Len())
@@ -64,8 +64,8 @@ func TestAtomicDispatcher_Basic(t *testing.T) {
 }
 
 func TestAtomicDispatcher_Listen_SingleTask(t *testing.T) {
-	queue := pkg.NewAtomicQueue[pkg.Dispatchable[any]]()
-	dispatcher := pkg.NewAtomicDispatcher(&queue, false)
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, false)
 
 	counter := &atomic.Int64{}
 	wg := &sync.WaitGroup{}
@@ -94,8 +94,8 @@ func TestAtomicDispatcher_Listen_SingleTask(t *testing.T) {
 }
 
 func TestAtomicDispatcher_Listen_MultipleTasks(t *testing.T) {
-	queue := pkg.NewAtomicQueue[pkg.Dispatchable[any]]()
-	dispatcher := pkg.NewAtomicDispatcher(&queue, false)
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, false)
 
 	const numTasks = 100
 	counter := &atomic.Int64{}
@@ -130,8 +130,8 @@ func TestAtomicDispatcher_Listen_MultipleTasks(t *testing.T) {
 }
 
 func TestAtomicDispatcher_Stop(t *testing.T) {
-	queue := pkg.NewAtomicQueue[pkg.Dispatchable[any]]()
-	dispatcher := pkg.NewAtomicDispatcher(&queue, false)
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, false)
 
 	const numTasks = 10
 	counter := &atomic.Int64{}
@@ -166,8 +166,8 @@ func TestAtomicDispatcher_Stop(t *testing.T) {
 }
 
 func TestAtomicDispatcher_ForceStop(t *testing.T) {
-	queue := pkg.NewAtomicQueue[pkg.Dispatchable[any]]()
-	dispatcher := pkg.NewAtomicDispatcher(&queue, false)
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, false)
 
 	counter := &atomic.Int64{}
 
@@ -235,8 +235,8 @@ func (t *SlowTask) Dispatch(ctx context.Context) chan any {
 }
 
 func TestAtomicDispatcher_ConcurrentEnqueueDequeue(t *testing.T) {
-	queue := pkg.NewAtomicQueue[pkg.Dispatchable[any]]()
-	dispatcher := pkg.NewAtomicDispatcher(&queue, false)
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, false)
 
 	const numTasks = 1000
 	counter := &atomic.Int64{}
@@ -279,8 +279,8 @@ func TestAtomicDispatcher_ConcurrentEnqueueDequeue(t *testing.T) {
 }
 
 func TestAtomicDispatcher_ConcurrentMultipleProducers(t *testing.T) {
-	queue := pkg.NewAtomicQueue[pkg.Dispatchable[any]]()
-	dispatcher := pkg.NewAtomicDispatcher(&queue, false)
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, false)
 
 	const numProducers = 10
 	const tasksPerProducer = 100
@@ -324,8 +324,8 @@ func TestAtomicDispatcher_ConcurrentMultipleProducers(t *testing.T) {
 }
 
 func TestAtomicDispatcher_StopDuringConcurrentProcessing(t *testing.T) {
-	queue := pkg.NewAtomicQueue[pkg.Dispatchable[any]]()
-	dispatcher := pkg.NewAtomicDispatcher(&queue, false)
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, false)
 
 	const numTasks = 50
 	counter := &atomic.Int64{}
@@ -384,8 +384,8 @@ func TestAtomicDispatcher_StopDuringConcurrentProcessing(t *testing.T) {
 }
 
 func TestAtomicDispatcher_ForceStopDuringConcurrentProcessing(t *testing.T) {
-	queue := pkg.NewAtomicQueue[pkg.Dispatchable[any]]()
-	dispatcher := pkg.NewAtomicDispatcher(&queue, false)
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, false)
 
 	const numTasks = 200
 	counter := &atomic.Int64{}
@@ -461,8 +461,8 @@ func (t *ContextAwareTask) Dispatch(ctx context.Context) chan any {
 }
 
 func TestAtomicDispatcher_ContextPassedToDispatch(t *testing.T) {
-	queue := pkg.NewAtomicQueue[pkg.Dispatchable[any]]()
-	dispatcher := pkg.NewAtomicDispatcher(&queue, false)
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, false)
 
 	counter := &atomic.Int64{}
 	wg := &sync.WaitGroup{}
@@ -491,8 +491,8 @@ func TestAtomicDispatcher_ContextPassedToDispatch(t *testing.T) {
 }
 
 func TestAtomicDispatcher_ContextCancelledOnForceStop(t *testing.T) {
-	queue := pkg.NewAtomicQueue[pkg.Dispatchable[any]]()
-	dispatcher := pkg.NewAtomicDispatcher(&queue, false)
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, false)
 
 	const numTasks = 1000
 	counter := &atomic.Int64{}
@@ -529,8 +529,8 @@ func TestAtomicDispatcher_ContextCancelledOnForceStop(t *testing.T) {
 }
 
 func TestAtomicDispatcher_SlowTaskRespectsCancellation(t *testing.T) {
-	queue := pkg.NewAtomicQueue[pkg.Dispatchable[any]]()
-	dispatcher := pkg.NewAtomicDispatcher(&queue, false)
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, false)
 
 	const numTasks = 50
 	counter := &atomic.Int64{}

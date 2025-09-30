@@ -6,7 +6,7 @@ import (
 	"math/rand"
 	"time"
 
-	"github.com/justdaile/atomic_queue/pkg"
+	"bitbucket.org/Justdaile/atomic_queue/pkg/atomicq"
 )
 
 type Animal[T any] struct {
@@ -41,8 +41,8 @@ func (at AnimalTask) Dispatch(ctx context.Context) chan Event {
 }
 
 func main() {
-	queue := pkg.NewAtomicQueue[pkg.Dispatchable[Event]]()
-	dispatcher := pkg.NewAtomicDispatcher(&queue, true) // true for async processing
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[Event]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, true) // true for async processing
 
 	outputChan := make(chan Event, 100)
 	dispatcher.Listen(outputChan)

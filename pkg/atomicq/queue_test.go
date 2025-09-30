@@ -1,15 +1,15 @@
-package pkg_test
+package atomicq_test
 
 import (
 	"fmt"
 	"testing"
 
-	"github.com/justdaile/atomic_queue/pkg"
+	"bitbucket.org/Justdaile/atomic_queue/pkg/atomicq"
 	"github.com/stretchr/testify/assert"
 )
 
 func TestAtomicQueue_Basic(t *testing.T) {
-	queue := pkg.NewAtomicQueue[int]()
+	queue := atomicq.NewAtomicQueue[int]()
 	assert.Equal(t, queue.Len(), 0)
 	assert.Equal(t, queue.IsEmpty(), true)
 
@@ -42,7 +42,7 @@ func TestAtomicQueue_Basic(t *testing.T) {
 }
 
 func TestAtomicQueue_Concurrent(t *testing.T) {
-	queue := pkg.NewAtomicQueue[int]()
+	queue := atomicq.NewAtomicQueue[int]()
 	queued := make(chan bool)
 	emptied := make(chan bool)
 
@@ -91,7 +91,7 @@ type TestStruct struct {
 }
 
 func TestAtomicQueue_StructConcurrent(t *testing.T) {
-	queue := pkg.NewAtomicQueue[TestStruct]()
+	queue := atomicq.NewAtomicQueue[TestStruct]()
 	queued := make(chan bool)
 	emptied := make(chan bool)
 
