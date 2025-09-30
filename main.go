@@ -78,5 +78,6 @@ func main() {
 	for dispatcher.GetInflight() > 0 {
 		time.Sleep(10 * time.Millisecond)
 	}
+	time.Sleep(500 * time.Second) // Ensure all output is printed
 	println("Demo complete!")
 }

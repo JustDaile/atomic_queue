@@ -69,8 +69,6 @@ func (d *AtomicDispatcher[T, R, C]) Listen(out chan C) {
 					cancel()
 					return
 				}
-			case <-time.After(100 * time.Millisecond):
-				// Periodic check to see if we should stop
 			default:
 				trySend := func() {
 					if signal == ForceStopSignal || signal == StopSignal {
@@ -98,10 +96,12 @@ func (d *AtomicDispatcher[T, R, C]) Listen(out chan C) {
 						trySend()
 					}()
 				}
-
 				if signal == StopSignal && d.queue.IsEmpty() || signal == ForceStopSignal {
 					cancel()
 					return
+				}
+				if d.queue.IsEmpty() {
+					time.Sleep(100 * time.Millisecond) // Avoid busy waiting
 				}
 			}
 		}
