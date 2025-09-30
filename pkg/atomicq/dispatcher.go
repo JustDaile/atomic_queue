@@ -2,6 +2,7 @@ package atomicq
 
 import (
 	"context"
+	"sync/atomic"
 )
 
 // Signal represents control signals for the dispatcher.
@@ -24,48 +25,35 @@ type Dispatchable[R any, C any] interface {
 
 // AtomicDispatcher is a dispatcher that processes items from a queue.
 type AtomicDispatcher[T Queue[Dispatchable[R, C]], R any, C any] struct {
-	queue    T
-	s        chan Signal
-	poolSize int
-	workChan chan WorkItem[R, C] // Direct work channel instead of worker management
-	r        R
+	queue         T
+	s             chan Signal
+	r             R
+	semaphore     chan struct{} // Limits concurrent async sends
+	maxConcurrent int64
+	jobsRunning   atomic.Int64 // Tracks number of currently running jobs
 }
 
 // NewAtomicDispatcher creates a new dispatcher.
-// async=false: Sequential processing, predictable resource usage
-// async=true: Concurrent processing, higher throughput, more resources
-func NewAtomicDispatcher[T Queue[Dispatchable[R, C]], R any, C any](queue T, res R, poolSize int) AtomicDispatcher[T, R, C] {
-	var workChan chan WorkItem[R, C]
-	if poolSize > 0 {
-		workChan = make(chan WorkItem[R, C]) // Unbuffered channel
+// maxConcurrent=0: Sequential processing, predictable resource usage
+// maxConcurrent>0: Concurrent processing with limit, higher throughput, more resources
+func NewAtomicDispatcher[T Queue[Dispatchable[R, C]], R any, C any](queue T, res R, maxConcurrent int64) AtomicDispatcher[T, R, C] {
+	var semaphore chan struct{}
+	if maxConcurrent > 0 {
+		semaphore = make(chan struct{}, maxConcurrent)
 	}
+
 	return AtomicDispatcher[T, R, C]{
-		queue:    queue,
-		s:        make(chan Signal, 1), // Buffered channel to prevent blocking
-		poolSize: poolSize,
-		workChan: workChan,
-		r:        res,
+		queue:         queue,
+		s:             make(chan Signal, 1), // Buffered channel to prevent blocking
+		r:             res,
+		semaphore:     semaphore,
+		maxConcurrent: maxConcurrent,
+		jobsRunning:   atomic.Int64{},
 	}
 }
 
 // Listen awaits and processes items from the queue.
 func (d *AtomicDispatcher[T, R, C]) Listen(out chan C) {
-	// Start workers if using worker pool
-	if d.poolSize > 0 {
-		for i := 0; i < d.poolSize; i++ {
-			go func() {
-				for {
-					workItem := <-d.workChan
-					// Process the work
-					result := <-workItem.item.Dispatch(workItem.resCtx)
-					if workItem.out != nil {
-						workItem.out <- result
-					}
-				}
-			}()
-		}
-	}
-
 	go func() {
 		var signal Signal
 		ctx, cancel := context.WithCancel(context.Background())
@@ -74,41 +62,44 @@ func (d *AtomicDispatcher[T, R, C]) Listen(out chan C) {
 			Context:  ctx,
 		}
 		for {
-			item, ok := d.queue.Dequeue()
-			if ok {
-				send := func(resultChan chan C) {
+			select {
+			case signal = <-d.s:
+				if signal == ForceStopSignal {
+					cancel()
+					return
+				}
+			default:
+				trySend := func() {
+					if signal == ForceStopSignal || signal == StopSignal {
+						return
+					}
+					item, ok := d.queue.Dequeue()
+					if !ok {
+						return
+					}
+					d.jobsRunning.Add(1)
+					defer d.jobsRunning.Add(-1)
+					resultChan := item.Dispatch(resCtx)
 					result := <-resultChan
 					if out != nil {
 						out <- result
 					}
 				}
 
-				switch d.poolSize {
-				case 0: // Sequential
-					resultChan := item.Dispatch(resCtx)
-					send(resultChan)
-				case -1: // Unlimited
-					resultChan := item.Dispatch(resCtx)
-					go send(resultChan)
-				default: // Worker pool - dispatch happens in worker, not here
-					d.sendToPool(item, resCtx, out)
+				if d.maxConcurrent == 0 {
+					trySend()
+				} else if d.jobsRunning.Load() < d.maxConcurrent {
+					go func() {
+						d.semaphore <- struct{}{}        // Acquire semaphore
+						defer func() { <-d.semaphore }() // Release semaphore
+						trySend()
+					}()
 				}
-			}
 
-			select {
-			case signal = <-d.s:
-				// Stop signal received
-				if signal == ForceStopSignal {
+				if signal == StopSignal && d.queue.IsEmpty() || signal == ForceStopSignal {
 					cancel()
 					return
 				}
-			default:
-				// Continue processing
-			}
-
-			if signal == StopSignal && d.queue.IsEmpty() {
-				cancel()
-				return
 			}
 		}
 	}()
@@ -124,13 +115,6 @@ func (d *AtomicDispatcher[T, R, C]) ForceStop() {
 	d.s <- ForceStopSignal
 }
 
-func (d *AtomicDispatcher[T, R, C]) sendToPool(item Dispatchable[R, C], resCtx ResourceContext[R], out chan C) {
-	workItem := WorkItem[R, C]{
-		item:   item,
-		resCtx: resCtx,
-		out:    out,
-	}
-
-	// Send work to worker pool - block if pool is full
-	d.workChan <- workItem
+func (d *AtomicDispatcher[T, R, C]) GetInflight() int64 {
+	return d.jobsRunning.Load()
 }

@@ -35,7 +35,7 @@ func (at AnimalTask) Dispatch(ctx atomicq.ResourceContext[Resource]) chan Event 
 		case <-time.After(time.Duration(500) * time.Millisecond):
 			out <- Event{Message: fmt.Sprintf("%v %s => %s started after %s and took %s", at.Animal.Order, at.Animal.Name, at.Animal.Data, time.Since(ctx.Resource.StartTime).String(), time.Since(time.Unix(0, now)).String())}
 		case <-ctx.Context.Done():
-			out <- Event{Message: "cancelled"}
+			out <- Event{Message: fmt.Sprintf("cancelled %v", at.Animal.Order)}
 		}
 		close(out)
 	}()
@@ -44,18 +44,15 @@ func (at AnimalTask) Dispatch(ctx atomicq.ResourceContext[Resource]) chan Event 
 
 func main() {
 	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[Resource, Event]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, Resource{StartTime: time.Now()}, 50) // 0 for sequential processing
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, Resource{StartTime: time.Now()}, 5) // 0 for sequential processing
 
 	outputChan := make(chan Event, 1)
 	dispatcher.Listen(outputChan)
 
 	// Create some animal tasks
-	animals := []Animal[string]{
-		{Order: 1, Name: "Leo the Lion", Age: 5, Data: "King of the jungle"},
-		{Order: 2, Name: "Ellie the Elephant", Age: 12, Data: "Never forgets"},
-		{Order: 3, Name: "Benny the Bear", Age: 8, Data: "Loves honey"},
-		{Order: 4, Name: "Zara the Zebra", Age: 3, Data: "Striped beauty"},
-		{Order: 5, Name: "Ollie the Owl", Age: 2, Data: "Night hunter"},
+	animals := []Animal[string]{}
+	for i := 1; i <= 50; i++ {
+		animals = append(animals, RandomAnimal(i))
 	}
 
 	// Enqueue animal tasks
@@ -68,16 +65,18 @@ func main() {
 	// Listen for results
 	go func() {
 		for event := range outputChan {
-			println("Result:", event.Message)
+			fmt.Printf("Result: %s with %v inflight events\n", event.Message, dispatcher.GetInflight())
 		}
 	}()
 
 	// Let tasks process
-	time.Sleep(2 * time.Second)
+	time.Sleep(1 * time.Second)
 	println("Stopping dispatcher...")
-	dispatcher.Stop()
+	dispatcher.ForceStop()
 
 	// Wait a bit more to see final results
-	time.Sleep(1 * time.Second)
+	for dispatcher.GetInflight() > 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
 	println("Demo complete!")
 }

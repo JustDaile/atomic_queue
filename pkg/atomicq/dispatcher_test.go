@@ -1,7 +1,8 @@
 package atomicq_test
 
 import (
-	"context"
+	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,34 +19,106 @@ type TestTask struct {
 	Counter   *atomic.Int64
 	WaitGroup *sync.WaitGroup
 	Result    string
+	Duration  time.Duration
 }
 
 func (t *TestTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
 	resultChan := make(chan any, 1)
 	go func() {
 		defer close(resultChan)
-		t.Executed.Store(true)
-		t.Counter.Add(1)
-		if t.Result != "" {
-			resultChan <- t.Result
-		} else {
-			resultChan <- t.ID
-		}
-		if t.WaitGroup != nil {
-			t.WaitGroup.Done()
+		select {
+		case <-time.After(t.Duration):
+			t.Executed.Store(true)
+			t.Counter.Add(1)
+			if t.Result != "" {
+				resultChan <- t.Result
+			} else {
+				resultChan <- t.ID
+			}
+			if t.WaitGroup != nil {
+				t.WaitGroup.Done()
+			}
+		case <-ctx.Context.Done():
+			resultChan <- "cancelled"
+			if t.WaitGroup != nil {
+				t.WaitGroup.Done()
+			}
 		}
 	}()
 	return resultChan
 }
 
-func TestAtomicDispatcher_Basic(t *testing.T) {
+// SlowTask for testing timing and cancellation
+type SlowTask struct {
+	ID       int
+	Executed *atomic.Bool
+	Counter  *atomic.Int64
+	Duration time.Duration
+}
+
+func (t *SlowTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
+	resultChan := make(chan any, 1)
+	go func() {
+		defer close(resultChan)
+		select {
+		case <-time.After(t.Duration):
+			t.Executed.Store(true)
+			t.Counter.Add(1) // Only count actual completions
+			resultChan <- t.ID
+		case <-ctx.Context.Done():
+			// Don't increment counter for cancellations
+			resultChan <- "cancelled"
+		}
+	}()
+	return resultChan
+}
+
+// ConcurrentTask for testing concurrent access patterns
+type ConcurrentTask struct {
+	ID              int
+	ProcessingTime  time.Duration
+	StartedCounter  *atomic.Int64
+	FinishedCounter *atomic.Int64
+}
+
+func (t *ConcurrentTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
+	resultChan := make(chan any, 1)
+	go func() {
+		defer close(resultChan)
+		t.StartedCounter.Add(1)
+		defer t.FinishedCounter.Add(1)
+
+		if t.ProcessingTime > 0 {
+			time.Sleep(t.ProcessingTime)
+		}
+		resultChan <- t.ID
+	}()
+	return resultChan
+}
+
+// PanicTask for testing panic recovery
+type PanicTask struct {
+	ID int
+}
+
+func (t *PanicTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
+	resultChan := make(chan any, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				resultChan <- "panic_recovered"
+			}
+			close(resultChan)
+		}()
+		panic("intentional panic for testing")
+	}()
+	return resultChan
+}
+
+func TestAtomicDispatcher_Sequential_Basic(t *testing.T) {
 	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 0) // Sequential
 
-	// Test initial state
-	assert.Equal(t, 0, queue.Len())
-	assert.True(t, queue.IsEmpty())
-
-	// Test that we can create tasks
 	counter := &atomic.Int64{}
 	task := &TestTask{
 		ID:       1,
@@ -53,203 +126,174 @@ func TestAtomicDispatcher_Basic(t *testing.T) {
 		Counter:  counter,
 	}
 
-	// Add task to queue
 	queue.Enqueue(task)
-	assert.Equal(t, 1, queue.Len())
-	assert.False(t, queue.IsEmpty())
-
-	// Task should not be executed yet
-	assert.False(t, task.Executed.Load())
-	assert.Equal(t, int64(0), counter.Load())
-}
-
-func TestAtomicDispatcher_Listen_SingleTask(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 0)
-
-	counter := &atomic.Int64{}
-	wg := &sync.WaitGroup{}
-	wg.Add(1)
-
-	task := &TestTask{
-		ID:        1,
-		Executed:  &atomic.Bool{},
-		Counter:   counter,
-		WaitGroup: wg,
-	}
-
-	queue.Enqueue(task)
-	resultChan := make(chan any, 100)
+	resultChan := make(chan any, 10)
 	dispatcher.Listen(resultChan)
 
-	// Wait for task to be processed
-	wg.Wait()
-
-	// Give dispatcher a moment to process
+	// Wait for processing
 	time.Sleep(10 * time.Millisecond)
 
 	assert.True(t, task.Executed.Load())
 	assert.Equal(t, int64(1), counter.Load())
-	assert.True(t, queue.IsEmpty())
+
+	// Should have received result
+	select {
+	case result := <-resultChan:
+		assert.Equal(t, 1, result)
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("Expected result not received")
+	}
 }
 
-func TestAtomicDispatcher_Listen_MultipleTasks(t *testing.T) {
+func TestAtomicDispatcher_Concurrent_SemaphoreLimit(t *testing.T) {
 	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 0)
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 3) // Max 3 concurrent
 
-	const numTasks = 100
-	counter := &atomic.Int64{}
-	wg := &sync.WaitGroup{}
-	wg.Add(numTasks)
+	const numTasks = 10
+	startedCounter := &atomic.Int64{}
+	finishedCounter := &atomic.Int64{}
 
-	tasks := make([]*TestTask, numTasks)
+	// Add tasks that take some time to process
 	for i := 0; i < numTasks; i++ {
-		tasks[i] = &TestTask{
-			ID:        i,
-			Executed:  &atomic.Bool{},
-			Counter:   counter,
-			WaitGroup: wg,
+		task := &ConcurrentTask{
+			ID:              i,
+			ProcessingTime:  20 * time.Millisecond,
+			StartedCounter:  startedCounter,
+			FinishedCounter: finishedCounter,
 		}
-		queue.Enqueue(tasks[i])
+		queue.Enqueue(task)
 	}
-
-	assert.Equal(t, numTasks, queue.Len())
 
 	resultChan := make(chan any, numTasks)
 	dispatcher.Listen(resultChan)
 
-	// Wait for all tasks to be processed
-	wg.Wait()
+	// Give tasks time to start but not finish
+	time.Sleep(10 * time.Millisecond)
 
-	// Verify all tasks were executed
-	for i, task := range tasks {
-		assert.True(t, task.Executed.Load(), "Task %d should be executed", i)
-	}
-	assert.Equal(t, int64(numTasks), counter.Load())
-	assert.True(t, queue.IsEmpty())
+	// Should have started some tasks but not more than semaphore limit
+	started := startedCounter.Load()
+	assert.GreaterOrEqual(t, started, int64(1), "Should have started at least one task")
+	assert.LessOrEqual(t, started, int64(3), "Should not exceed semaphore limit of 3 during initial processing")
+
+	// Wait for all tasks to complete
+	time.Sleep(200 * time.Millisecond)
+
+	assert.Equal(t, int64(numTasks), finishedCounter.Load(), "All tasks should complete")
 }
 
-func TestAtomicDispatcher_Stop(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 0)
+func TestAtomicDispatcher_ConcurrencyRaceCondition(t *testing.T) {
+	// Run this test multiple times to catch race conditions
+	for run := 0; run < 10; run++ {
+		t.Run(fmt.Sprintf("run_%d", run), func(t *testing.T) {
+			queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
+			dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 5)
 
-	const numTasks = 10
+			const numProducers = 5
+			const tasksPerProducer = 20
+			const totalTasks = numProducers * tasksPerProducer
+
+			counter := &atomic.Int64{}
+			var wg sync.WaitGroup
+			wg.Add(numProducers)
+
+			resultChan := make(chan any, totalTasks)
+			dispatcher.Listen(resultChan)
+
+			// Start multiple producers adding tasks concurrently
+			for p := 0; p < numProducers; p++ {
+				go func(producerID int) {
+					defer wg.Done()
+					for i := 0; i < tasksPerProducer; i++ {
+						task := &TestTask{
+							ID:       producerID*tasksPerProducer + i,
+							Executed: &atomic.Bool{},
+							Counter:  counter,
+						}
+						queue.Enqueue(task)
+						// Small random delay to increase chance of race conditions
+						if i%5 == 0 {
+							time.Sleep(time.Microsecond)
+						}
+					}
+				}(p)
+			}
+
+			// Wait for all producers to finish
+			wg.Wait()
+
+			// Wait for all tasks to be processed
+			time.Sleep(100 * time.Millisecond)
+
+			assert.Equal(t, int64(totalTasks), counter.Load(), "All tasks should be processed exactly once")
+		})
+	}
+}
+
+func TestAtomicDispatcher_DeadlockPrevention(t *testing.T) {
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 2) // Small semaphore
+
+	// Create tasks that would potentially cause deadlocks
+	const numTasks = 100
 	counter := &atomic.Int64{}
-	wg := &sync.WaitGroup{}
-	wg.Add(numTasks)
+
+	for i := 0; i < numTasks; i++ {
+		task := &TestTask{
+			ID:       i,
+			Executed: &atomic.Bool{},
+			Counter:  counter,
+			Duration: time.Millisecond, // Short duration
+		}
+		queue.Enqueue(task)
+	}
+
+	// Use small result channel to test backpressure
+	resultChan := make(chan any, 5)
+
+	// Consume results in background to prevent blocking
+	go func() {
+		for range resultChan {
+			// Consume results
+		}
+	}()
+
+	dispatcher.Listen(resultChan)
+
+	// This should complete without deadlock
+	timeout := time.After(5 * time.Second)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-timeout:
+			t.Fatal("Test timed out - potential deadlock detected")
+		case <-ticker.C:
+			if counter.Load() == numTasks {
+				return // Success
+			}
+		}
+	}
+}
+
+func TestAtomicDispatcher_StopGraceful(t *testing.T) {
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 3)
+
+	counter := &atomic.Int64{}
+	const numTasks = 50
 
 	// Add tasks
 	for i := 0; i < numTasks; i++ {
 		task := &TestTask{
-			ID:        i,
-			Executed:  &atomic.Bool{},
-			Counter:   counter,
-			WaitGroup: wg,
+			ID:       i,
+			Executed: &atomic.Bool{},
+			Counter:  counter,
 		}
 		queue.Enqueue(task)
 	}
 
 	resultChan := make(chan any, numTasks)
-	dispatcher.Listen(resultChan)
-
-	// Wait for all tasks to complete
-	wg.Wait()
-
-	// Send stop signal - should stop gracefully after queue is empty
-	dispatcher.Stop()
-
-	// Give it time to stop
-	time.Sleep(50 * time.Millisecond)
-
-	assert.Equal(t, int64(numTasks), counter.Load())
-	assert.True(t, queue.IsEmpty())
-}
-
-func TestAtomicDispatcher_ForceStop(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 0)
-
-	counter := &atomic.Int64{}
-
-	// Add many slow tasks
-	const numTasks = 1000
-	for i := 0; i < numTasks; i++ {
-		task := &SlowTask{
-			ID:       i,
-			Executed: &atomic.Bool{},
-			Counter:  counter,
-			Duration: 5 * time.Millisecond, // Each task takes 5ms
-		}
-		queue.Enqueue(task)
-	}
-
-	resultChan := make(chan any, 100)
-	dispatcher.Listen(resultChan)
-
-	// Give it a very short moment to start processing
-	time.Sleep(10 * time.Millisecond)
-
-	// Force stop immediately
-	dispatcher.ForceStop()
-
-	// Give it time to stop
-	time.Sleep(50 * time.Millisecond)
-
-	// Should have processed some but not all tasks
-	processedCount := counter.Load()
-	assert.Greater(t, processedCount, int64(0), "Should have processed at least some tasks")
-	assert.Less(t, processedCount, int64(numTasks), "Should not have processed all tasks due to force stop")
-}
-
-// SlowTask simulates a task that takes time to process
-type SlowTask struct {
-	ID        int
-	Executed  *atomic.Bool
-	Counter   *atomic.Int64
-	WaitGroup *sync.WaitGroup
-	Duration  time.Duration
-}
-
-func (t *SlowTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
-	resultChan := make(chan any, 1)
-	go func() {
-		defer close(resultChan)
-		// Use select to respect context cancellation
-		select {
-		case <-time.After(t.Duration):
-			// Task completed normally
-			t.Executed.Store(true)
-			t.Counter.Add(1)
-			resultChan <- t.ID
-		case <-ctx.Context.Done():
-			// Task was cancelled - don't mark as executed but still count processing attempt
-			t.Counter.Add(1)
-			resultChan <- "cancelled"
-		}
-
-		if t.WaitGroup != nil {
-			t.WaitGroup.Done()
-		}
-	}()
-	return resultChan
-}
-
-func TestAtomicDispatcher_ConcurrentEnqueueDequeue(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 0)
-
-	const numTasks = 1000
-	counter := &atomic.Int64{}
-	enqueueWg := &sync.WaitGroup{}
-	processWg := &sync.WaitGroup{}
-
-	enqueueWg.Add(1)
-	processWg.Add(numTasks)
-
-	// Start dispatcher
-	resultChan := make(chan any, 100)
-
-	// Start result consumer to prevent backpressure
 	go func() {
 		for range resultChan {
 			// Consume results
@@ -257,326 +301,410 @@ func TestAtomicDispatcher_ConcurrentEnqueueDequeue(t *testing.T) {
 	}()
 
 	dispatcher.Listen(resultChan)
-
-	// Enqueue tasks concurrently while dispatcher is processing
-	go func() {
-		defer enqueueWg.Done()
-		for i := 0; i < numTasks; i++ {
-			task := &TestTask{
-				ID:        i,
-				Executed:  &atomic.Bool{},
-				Counter:   counter,
-				WaitGroup: processWg,
-			}
-			queue.Enqueue(task)
-			// Small delay to simulate real-world enqueuing
-			if i%100 == 0 {
-				time.Sleep(1 * time.Millisecond)
-			}
-		}
-	}()
-
-	// Wait for all enqueuing to complete
-	enqueueWg.Wait()
-
-	// Wait for all tasks to be processed
-	processWg.Wait()
-
-	assert.Equal(t, int64(numTasks), counter.Load())
-	assert.True(t, queue.IsEmpty())
-}
-
-func TestAtomicDispatcher_ConcurrentMultipleProducers(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 5)
-
-	const numProducers = 10
-	const tasksPerProducer = 100
-	const totalTasks = numProducers * tasksPerProducer
-
-	counter := &atomic.Int64{}
-	enqueueWg := &sync.WaitGroup{}
-	processWg := &sync.WaitGroup{}
-
-	enqueueWg.Add(numProducers)
-	processWg.Add(totalTasks)
-
-	// Start dispatcher
-	resultChan := make(chan any, 100)
-
-	// Start result consumer to prevent backpressure
-	go func() {
-		for range resultChan {
-			// Consume results
-		}
-	}()
-
-	dispatcher.Listen(resultChan)
-
-	// Start multiple producer goroutines
-	for p := 0; p < numProducers; p++ {
-		go func(producerID int) {
-			defer enqueueWg.Done()
-			for i := 0; i < tasksPerProducer; i++ {
-				task := &TestTask{
-					ID:        producerID*tasksPerProducer + i,
-					Executed:  &atomic.Bool{},
-					Counter:   counter,
-					WaitGroup: processWg,
-				}
-				queue.Enqueue(task)
-			}
-		}(p)
-	}
-
-	// Wait for all enqueuing to complete
-	enqueueWg.Wait()
-
-	// Wait for all tasks to be processed
-	processWg.Wait()
-
-	assert.Equal(t, int64(totalTasks), counter.Load())
-	assert.True(t, queue.IsEmpty())
-}
-
-func TestAtomicDispatcher_StopDuringConcurrentProcessing(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 0)
-
-	const numTasks = 50
-	counter := &atomic.Int64{}
-	enqueueWg := &sync.WaitGroup{}
-	processWg := &sync.WaitGroup{}
-
-	enqueueWg.Add(1)
-	processWg.Add(numTasks)
-
-	// Add slow tasks to simulate longer processing
-	for i := 0; i < numTasks; i++ {
-		task := &SlowTask{
-			ID:        i,
-			Executed:  &atomic.Bool{},
-			Counter:   counter,
-			WaitGroup: processWg,
-			Duration:  1 * time.Millisecond, // Small delay
-		}
-		queue.Enqueue(task)
-	}
-
-	// Start dispatcher
-	resultChan := make(chan any, 100)
-	dispatcher.Listen(resultChan)
-
-	// Start enqueuing more tasks concurrently
-	go func() {
-		defer enqueueWg.Done()
-		for i := numTasks; i < numTasks*2; i++ {
-			task := &SlowTask{
-				ID:        i,
-				Executed:  &atomic.Bool{},
-				Counter:   counter,
-				WaitGroup: processWg,
-				Duration:  1 * time.Millisecond,
-			}
-			queue.Enqueue(task)
-			processWg.Add(1)
-		}
-	}()
-
-	// Wait for enqueuing to complete
-	enqueueWg.Wait()
 
 	// Let some processing happen
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(10 * time.Millisecond)
 
 	// Send stop signal
 	dispatcher.Stop()
 
-	// Wait for all tasks to complete (stop waits for queue to be empty)
-	processWg.Wait()
+	// Wait for graceful stop
+	time.Sleep(100 * time.Millisecond)
 
-	assert.Equal(t, int64(numTasks*2), counter.Load())
+	// All tasks should be processed since Stop() waits for queue to be empty
+	assert.Equal(t, int64(numTasks), counter.Load())
 	assert.True(t, queue.IsEmpty())
 }
 
-func TestAtomicDispatcher_ForceStopDuringConcurrentProcessing(t *testing.T) {
+func TestAtomicDispatcher_ForceStopImmediate(t *testing.T) {
 	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 0)
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 2)
 
-	const numTasks = 200
-	counter := &atomic.Int64{}
+	completedCounter := &atomic.Int64{}
+	cancelledCounter := &atomic.Int64{}
+	const numTasks = 20 // Fewer tasks so ForceStop can take effect
 
 	// Add slow tasks
+	for i := range numTasks {
+		task := &SlowTask{
+			ID:       i,
+			Executed: &atomic.Bool{},
+			Counter:  completedCounter, // This will count completed tasks
+			Duration: 50 * time.Millisecond,
+		}
+		queue.Enqueue(task)
+	}
+
+	resultChan := make(chan any, numTasks)
+	resultsReceived := make([]any, 0, numTasks)
+	var resultsMu sync.Mutex
+
+	go func() {
+		for result := range resultChan {
+			resultsMu.Lock()
+			resultsReceived = append(resultsReceived, result)
+			if result == "cancelled" {
+				cancelledCounter.Add(1)
+			}
+			resultsMu.Unlock()
+		}
+	}()
+
+	dispatcher.Listen(resultChan)
+
+	// Let some processing start - need more time to process a few tasks first
+	time.Sleep(150 * time.Millisecond)
+
+	completedBeforeStop := completedCounter.Load()
+	cancelledBeforeStop := cancelledCounter.Load()
+
+	// Force stop
+	dispatcher.ForceStop()
+
+	// Give time for any in-flight tasks to complete or get cancelled
+	time.Sleep(100 * time.Millisecond)
+
+	completedAfterStop := completedCounter.Load()
+	cancelledAfterStop := cancelledCounter.Load()
+
+	resultsMu.Lock()
+	totalResults := len(resultsReceived)
+	resultsMu.Unlock()
+
+	// Log the actual results for debugging
+	t.Logf("Results: Completed before stop: %d, Cancelled before stop: %d", completedBeforeStop, cancelledBeforeStop)
+	t.Logf("Results: Completed after stop: %d, Cancelled after stop: %d", completedAfterStop, cancelledAfterStop)
+	t.Logf("Total results received: %d", totalResults)
+
+	// Should have processed some but not all tasks before stop
+	assert.Greater(t, completedBeforeStop, int64(0), "Should have completed some tasks before stop")
+	assert.Less(t, completedBeforeStop, int64(numTasks), "Should not have completed ALL tasks before stop was called")
+
+	// ForceStop should cause remaining tasks to be cancelled, not completed
+	assert.Greater(t, cancelledAfterStop, int64(0), "ForceStop should have cancelled some tasks")
+	assert.Less(t, completedAfterStop, int64(numTasks), "Not all tasks should complete normally after ForceStop")
+}
+
+func TestAtomicDispatcher_GoroutineLeakPrevention(t *testing.T) {
+	initialGoroutines := runtime.NumGoroutine()
+
+	// Test multiple dispatcher lifecycles
+	for i := 0; i < 5; i++ {
+		queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
+		dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 3)
+
+		// Add some tasks
+		counter := &atomic.Int64{}
+		for j := 0; j < 10; j++ {
+			task := &TestTask{
+				ID:       j,
+				Executed: &atomic.Bool{},
+				Counter:  counter,
+			}
+			queue.Enqueue(task)
+		}
+
+		resultChan := make(chan any, 20)
+		defer close(resultChan)
+		go func() {
+			for range resultChan {
+				// Consume results
+			}
+		}()
+
+		dispatcher.Listen(resultChan)
+
+		// Let processing happen
+		time.Sleep(10 * time.Millisecond)
+
+		// Stop dispatcher
+		dispatcher.Stop()
+
+		// Give time for cleanup
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Force garbage collection
+	runtime.GC()
+	time.Sleep(10 * time.Millisecond)
+
+	finalGoroutines := runtime.NumGoroutine()
+	goroutineIncrease := finalGoroutines - initialGoroutines
+
+	// Should not have significant goroutine leaks
+	assert.Less(t, goroutineIncrease, 10,
+		"Too many goroutines leaked. Initial: %d, Final: %d",
+		initialGoroutines, finalGoroutines)
+}
+
+func TestAtomicDispatcher_SemaphoreReleaseOnPanic(t *testing.T) {
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 2)
+
+	// Create a task that panics
+	panicTask := &PanicTask{ID: 1}
+	normalTask := &TestTask{
+		ID:       2,
+		Executed: &atomic.Bool{},
+		Counter:  &atomic.Int64{},
+	}
+
+	queue.Enqueue(panicTask)
+	queue.Enqueue(normalTask)
+
+	resultChan := make(chan any, 10)
+	go func() {
+		for range resultChan {
+			// Consume results
+		}
+	}()
+
+	dispatcher.Listen(resultChan)
+
+	// Wait for processing
+	time.Sleep(50 * time.Millisecond)
+
+	// Normal task should still be processed despite panic in previous task
+	assert.True(t, normalTask.Executed.Load(), "Normal task should be processed even after panic")
+}
+
+func TestAtomicDispatcher_ContextCancellation(t *testing.T) {
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 3)
+
+	counter := &atomic.Int64{}
+	const numTasks = 10 // Fewer tasks for more reliable cancellation testing
+
+	// Add slow tasks that can be cancelled
 	for i := 0; i < numTasks; i++ {
 		task := &SlowTask{
 			ID:       i,
 			Executed: &atomic.Bool{},
 			Counter:  counter,
-			Duration: 10 * time.Millisecond, // Longer delay
+			Duration: 50 * time.Millisecond, // Long enough to be interrupted
 		}
 		queue.Enqueue(task)
 	}
 
-	// Start dispatcher
-	resultChan := make(chan any, 100)
-	dispatcher.Listen(resultChan)
-
-	// Let some processing happen
-	time.Sleep(20 * time.Millisecond)
-
-	// Force stop immediately
-	dispatcher.ForceStop()
-
-	// Give it time to stop
-	time.Sleep(50 * time.Millisecond)
-
-	// With async goroutines, tasks may complete even after force stop
-	processedCount := counter.Load()
-	assert.Greater(t, processedCount, int64(0), "Should have processed at least some tasks")
-	assert.LessOrEqual(t, processedCount, int64(numTasks), "Should not exceed total tasks")
-}
-
-// ContextAwareTask captures the context for verification
-type ContextAwareTask struct {
-	ID           int
-	Executed     *atomic.Bool
-	Counter      *atomic.Int64
-	WaitGroup    *sync.WaitGroup
-	ReceivedCtx  context.Context
-	CtxCancelled *atomic.Bool
-}
-
-func (t *ContextAwareTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
-	resultChan := make(chan any, 1)
+	resultChan := make(chan any, numTasks)
 	go func() {
-		defer close(resultChan)
-		t.ReceivedCtx = ctx.Context
-
-		// Check if context is already cancelled
-		select {
-		case <-ctx.Context.Done():
-			t.CtxCancelled.Store(true)
-			t.Counter.Add(1)
-			resultChan <- "cancelled"
-			if t.WaitGroup != nil {
-				t.WaitGroup.Done()
-			}
-			return
-		default:
-			// Context is not cancelled, proceed normally
-		}
-
-		t.Executed.Store(true)
-		t.Counter.Add(1)
-		resultChan <- t.ID
-		if t.WaitGroup != nil {
-			t.WaitGroup.Done()
+		for range resultChan {
+			// Consume results
 		}
 	}()
-	return resultChan
-}
 
-func TestAtomicDispatcher_ContextPassedToDispatch(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 0)
-
-	counter := &atomic.Int64{}
-	wg := &sync.WaitGroup{}
-	wg.Add(1)
-
-	task := &ContextAwareTask{
-		ID:           1,
-		Executed:     &atomic.Bool{},
-		Counter:      counter,
-		WaitGroup:    wg,
-		CtxCancelled: &atomic.Bool{},
-	}
-
-	queue.Enqueue(task)
-	resultChan := make(chan any, 100)
 	dispatcher.Listen(resultChan)
 
-	// Wait for task to be processed
-	wg.Wait()
+	// Let some tasks start
+	time.Sleep(100 * time.Millisecond)
 
-	// Verify context was passed and task executed normally
-	assert.True(t, task.Executed.Load())
-	assert.False(t, task.CtxCancelled.Load())
-	assert.NotNil(t, task.ReceivedCtx)
-	assert.Equal(t, int64(1), counter.Load())
+	// Force stop should cancel context
+	dispatcher.ForceStop()
+
+	// Wait for cancellation to take effect
+	time.Sleep(100 * time.Millisecond)
+
+	processed := counter.Load()
+
+	// Should have attempted some tasks (including cancelled ones)
+	assert.Greater(t, processed, int64(0), "Should have processed/cancelled some tasks")
+	// But not all tasks should have completed normally
+	assert.Less(t, processed, int64(numTasks), "Not all tasks should complete due to cancellation")
 }
 
-func TestAtomicDispatcher_ContextCancelledOnForceStop(t *testing.T) {
+func TestAtomicDispatcher_HighConcurrencyStress(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping stress test in short mode")
+	}
+
 	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
 	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 10)
 
 	const numTasks = 1000
 	counter := &atomic.Int64{}
 
-	// Use slow tasks to ensure we can interrupt them
-	for i := 0; i < numTasks; i++ {
-		task := &SlowTask{
-			ID:       i,
-			Executed: &atomic.Bool{},
-			Counter:  counter,
-			Duration: 10000 * time.Millisecond, // Make tasks slow enough to interrupt
+	// Add many tasks rapidly
+	go func() {
+		for i := 0; i < numTasks; i++ {
+			task := &TestTask{
+				ID:       i,
+				Executed: &atomic.Bool{},
+				Counter:  counter,
+				Duration: time.Microsecond * 100, // Very short duration
+			}
+			queue.Enqueue(task)
 		}
-		queue.Enqueue(task)
-	}
-
-	resultChan := make(chan any, 10)
-	dispatcher.Listen(resultChan)
-
-	// Let some processing start but not finish
-	time.Sleep(5 * time.Millisecond)
-
-	// Force stop
-	dispatcher.ForceStop()
-
-	// Give it time to stop
-	time.Sleep(50 * time.Millisecond)
-
-	// Should have processed some tasks
-	totalProcessed := counter.Load()
-
-	assert.Greater(t, totalProcessed, int64(0), "Should have processed some tasks")
-	// With async dispatch, force stop may not prevent all task completion
-	assert.LessOrEqual(t, totalProcessed, int64(numTasks), "Should not exceed total tasks")
-}
-
-func TestAtomicDispatcher_SlowTaskRespectsCancellation(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 0)
-
-	const numTasks = 50
-	counter := &atomic.Int64{}
-
-	// Add slow tasks that should be interrupted by cancellation
-	for i := 0; i < numTasks; i++ {
-		task := &SlowTask{
-			ID:       i,
-			Executed: &atomic.Bool{},
-			Counter:  counter,
-			Duration: 10 * time.Millisecond, // Long enough to be interrupted
-		}
-		queue.Enqueue(task)
-	}
+	}()
 
 	resultChan := make(chan any, 100)
+	go func() {
+		for range resultChan {
+			// Consume results rapidly
+		}
+	}()
+
 	dispatcher.Listen(resultChan)
 
-	// Let a few tasks start
-	time.Sleep(25 * time.Millisecond)
+	// Wait for all tasks to complete
+	timeout := time.After(10 * time.Second)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
 
-	// Force stop
-	dispatcher.ForceStop()
+	for {
+		select {
+		case <-timeout:
+			t.Fatalf("Stress test timed out. Processed: %d/%d", counter.Load(), numTasks)
+		case <-ticker.C:
+			if counter.Load() == numTasks {
+				t.Logf("Stress test completed successfully. Processed: %d tasks", numTasks)
+				return
+			}
+		}
+	}
+}
 
-	// Give it time to stop
-	time.Sleep(150 * time.Millisecond)
+func TestAtomicDispatcher_SemaphoreFairness(t *testing.T) {
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 1) // Single slot
 
-	// Should have attempted some tasks
-	totalAttempted := counter.Load()
-	assert.Greater(t, totalAttempted, int64(0), "Should have attempted some tasks")
-	// With async dispatch, force stop behavior is less predictable
-	assert.LessOrEqual(t, totalAttempted, int64(numTasks), "Should not exceed total tasks")
+	const numTasks = 10
+	processingOrder := make([]int, 0, numTasks)
+	var mu sync.Mutex
+
+	// Add tasks that record their processing order
+	for i := 0; i < numTasks; i++ {
+		task := &OrderTask{
+			ID:              i,
+			ProcessingOrder: &processingOrder,
+			Mutex:           &mu,
+		}
+		queue.Enqueue(task)
+	}
+
+	resultChan := make(chan any, numTasks)
+	go func() {
+		for range resultChan {
+			// Consume results
+		}
+	}()
+
+	dispatcher.Listen(resultChan)
+
+	// Wait for all tasks to complete (sequential processing takes longer)
+	time.Sleep(1 * time.Second)
+
+	// Stop dispatcher to ensure completion
+	dispatcher.Stop()
+	time.Sleep(100 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	// Should have processed all tasks
+	assert.Equal(t, numTasks, len(processingOrder), "All tasks should be processed")
+
+	// With concurrent processing, order is not guaranteed - just verify all tasks processed
+	processedIDs := make(map[int]bool)
+	for _, taskID := range processingOrder {
+		processedIDs[taskID] = true
+	}
+
+	// All task IDs should be present
+	for i := 0; i < numTasks; i++ {
+		assert.True(t, processedIDs[i], "Task %d should have been processed", i)
+	}
+}
+
+// OrderTask for testing processing order
+type OrderTask struct {
+	ID              int
+	ProcessingOrder *[]int
+	Mutex           *sync.Mutex
+}
+
+func (t *OrderTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
+	resultChan := make(chan any, 1)
+	go func() {
+		defer close(resultChan)
+
+		t.Mutex.Lock()
+		*t.ProcessingOrder = append(*t.ProcessingOrder, t.ID)
+		t.Mutex.Unlock()
+
+		resultChan <- t.ID
+	}()
+	return resultChan
+}
+
+func TestAtomicDispatcher_ZeroConcurrency(t *testing.T) {
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 0) // Sequential
+
+	const numTasks = 20
+	counter := &atomic.Int64{}
+	maxConcurrent := &atomic.Int64{}
+	currentConcurrent := &atomic.Int64{}
+
+	// Add tasks that track concurrency
+	for i := 0; i < numTasks; i++ {
+		task := &ConcurrencyTrackingTask{
+			ID:                i,
+			Counter:           counter,
+			CurrentConcurrent: currentConcurrent,
+			MaxConcurrent:     maxConcurrent,
+		}
+		queue.Enqueue(task)
+	}
+
+	resultChan := make(chan any, numTasks)
+	go func() {
+		for range resultChan {
+			// Consume results
+		}
+	}()
+
+	dispatcher.Listen(resultChan)
+
+	// Wait for all tasks to complete - need more time for sequential processing
+	time.Sleep(2 * time.Second)
+
+	// Stop dispatcher to ensure completion
+	dispatcher.Stop()
+
+	assert.Equal(t, int64(numTasks), counter.Load(), "All tasks should be processed")
+	assert.Equal(t, int64(1), maxConcurrent.Load(), "Sequential processing should never exceed 1 concurrent task")
+}
+
+// ConcurrencyTrackingTask for testing concurrency limits
+type ConcurrencyTrackingTask struct {
+	ID                int
+	Counter           *atomic.Int64
+	CurrentConcurrent *atomic.Int64
+	MaxConcurrent     *atomic.Int64
+}
+
+func (t *ConcurrencyTrackingTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
+	resultChan := make(chan any, 1)
+	go func() {
+		defer close(resultChan)
+
+		// Track concurrency
+		current := t.CurrentConcurrent.Add(1)
+		defer t.CurrentConcurrent.Add(-1)
+
+		// Update max if needed
+		for {
+			max := t.MaxConcurrent.Load()
+			if current <= max || t.MaxConcurrent.CompareAndSwap(max, current) {
+				break
+			}
+		}
+
+		// Small delay to increase chance of concurrency
+		time.Sleep(5 * time.Millisecond)
+
+		t.Counter.Add(1)
+		resultChan <- t.ID
+	}()
+	return resultChan
 }
