@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"bitbucket.org/Justdaile/atomic_queue/pkg/atomicq"
+	"bitbucket.org/justdaile/atomic_queue/pkg/atomicq"
 	"github.com/stretchr/testify/assert"
 )
 

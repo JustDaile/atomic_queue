@@ -12,38 +12,49 @@ const (
 	ForceStopSignal Signal = "force_stop"
 )
 
-// Dispatchable represents an item that can be dispatched to produce a result of type T.
-type Dispatchable[T any] interface {
-	Dispatch(ctx context.Context) chan T
+type ResourceContext[R any] struct {
+	Resource R
+	Context  context.Context
+}
+
+// Dispatchable represents an item that can be dispatched to produce a result of type C.
+type Dispatchable[R any, C any] interface {
+	Dispatch(ctx ResourceContext[R]) chan C
 }
 
 // AtomicDispatcher is a dispatcher that processes items from a queue.
-type AtomicDispatcher[E any, T Queue[Dispatchable[E]]] struct {
+type AtomicDispatcher[T Queue[Dispatchable[R, C]], R any, C any] struct {
 	queue T
 	s     chan Signal
 	async bool
+	r     R
 }
 
 // NewAtomicDispatcher creates a new dispatcher.
 // async=false: Sequential processing, predictable resource usage
 // async=true: Concurrent processing, higher throughput, more resources
-func NewAtomicDispatcher[E any, T Queue[Dispatchable[E]]](queue T, async bool) AtomicDispatcher[E, T] {
-	return AtomicDispatcher[E, T]{
+func NewAtomicDispatcher[T Queue[Dispatchable[R, C]], R any, C any](queue T, res R, async bool) AtomicDispatcher[T, R, C] {
+	return AtomicDispatcher[T, R, C]{
 		queue: queue,
 		s:     make(chan Signal, 1), // Buffered channel to prevent blocking
 		async: async,
+		r:     res,
 	}
 }
 
 // Listen awaits and processes items from the queue.
-func (d *AtomicDispatcher[E, T]) Listen(out chan E) {
+func (d *AtomicDispatcher[T, R, C]) Listen(out chan C) {
 	go func() {
 		var signal Signal
 		ctx, cancel := context.WithCancel(context.Background())
+		resCtx := ResourceContext[R]{
+			Resource: d.r,
+			Context:  ctx,
+		}
 		for {
 			item, ok := d.queue.Dequeue()
 			if ok {
-				resultChan := item.Dispatch(ctx)
+				resultChan := item.Dispatch(resCtx)
 				send := func() {
 					result := <-resultChan
 					if out != nil {
@@ -79,11 +90,11 @@ func (d *AtomicDispatcher[E, T]) Listen(out chan E) {
 }
 
 // Stop signals the dispatcher to stop processing after the queue is empty.
-func (d *AtomicDispatcher[E, T]) Stop() {
+func (d *AtomicDispatcher[T, R, C]) Stop() {
 	d.s <- StopSignal
 }
 
 // ForceStop signals the dispatcher to stop processing immediately.
-func (d *AtomicDispatcher[E, T]) ForceStop() {
+func (d *AtomicDispatcher[T, R, C]) ForceStop() {
 	d.s <- ForceStopSignal
 }
