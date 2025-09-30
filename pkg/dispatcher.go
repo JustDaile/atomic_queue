@@ -4,6 +4,7 @@ import (
 	"context"
 )
 
+// Signal represents control signals for the dispatcher.
 type Signal string
 
 const (
@@ -11,10 +12,12 @@ const (
 	ForceStopSignal Signal = "force_stop"
 )
 
+// Dispatchable represents an item that can be dispatched to produce a result of type T.
 type Dispatchable[T any] interface {
 	Dispatch(ctx context.Context) chan T
 }
 
+// AtomicDispatcher is a dispatcher that processes items from a queue.
 type AtomicDispatcher[E any, T Queue[Dispatchable[E]]] struct {
 	queue T
 	s     chan Signal

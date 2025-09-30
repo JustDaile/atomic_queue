@@ -2,6 +2,7 @@ package pkg
 
 import "sync"
 
+// Queue represents a generic queue interface.
 type Queue[T any] interface {
 	Enqueue(item T)
 	Dequeue() (T, bool)
@@ -12,21 +13,25 @@ type Queue[T any] interface {
 	ToSlice() []T
 }
 
+// AtomicQueue is a thread-safe FIFO queue.
 type AtomicQueue[T any] struct {
 	items []T
 	m     *sync.RWMutex
 }
 
+// NewAtomicQueue creates a new empty AtomicQueue.
 func NewAtomicQueue[T any]() AtomicQueue[T] {
 	return AtomicQueue[T]{m: &sync.RWMutex{}}
 }
 
+// Enqueue adds an item to the end of the queue.
 func (q *AtomicQueue[T]) Enqueue(item T) {
 	q.m.Lock()
 	defer q.m.Unlock()
 	q.items = append(q.items, item)
 }
 
+// Dequeue removes and returns the item at the front of the queue.
 func (q *AtomicQueue[T]) Dequeue() (T, bool) {
 	var zero T
 	q.m.Lock()
@@ -39,6 +44,7 @@ func (q *AtomicQueue[T]) Dequeue() (T, bool) {
 	return item, true
 }
 
+// Peek returns the item at the front of the queue without removing it.
 func (q *AtomicQueue[T]) Peek() (T, bool) {
 	var zero T
 	q.m.RLock()
@@ -49,10 +55,12 @@ func (q *AtomicQueue[T]) Peek() (T, bool) {
 	return q.items[0], true
 }
 
+// AtomicQueueFromSlice creates a new AtomicQueue initialized with the given items.
 func AtomicQueueFromSlice[T any](items []T) AtomicQueue[T] {
 	return AtomicQueue[T]{items: items, m: &sync.RWMutex{}}
 }
 
+// ToSlice returns a copy of the queue's items as a slice.
 func (q *AtomicQueue[T]) ToSlice() []T {
 	q.m.RLock()
 	defer q.m.RUnlock()
@@ -61,16 +69,19 @@ func (q *AtomicQueue[T]) ToSlice() []T {
 	return copied
 }
 
+// Len returns the number of items in the queue.
 func (q *AtomicQueue[T]) Len() int {
 	q.m.RLock()
 	defer q.m.RUnlock()
 	return len(q.items)
 }
 
+// IsEmpty checks if the queue is empty.
 func (q *AtomicQueue[T]) IsEmpty() bool {
 	return q.Len() == 0
 }
 
+// Clear removes all items from the queue.
 func (q *AtomicQueue[T]) Clear() {
 	q.m.Lock()
 	defer q.m.Unlock()
