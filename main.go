@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"math/rand"
 	"time"
 
 	"bitbucket.org/justdaile/atomic_queue/pkg/atomicq"
@@ -24,7 +23,7 @@ type Event struct {
 }
 
 type Resource struct {
-	Type string
+	StartTime time.Time
 }
 
 func (at AnimalTask) Dispatch(ctx atomicq.ResourceContext[Resource]) chan Event {
@@ -33,8 +32,8 @@ func (at AnimalTask) Dispatch(ctx atomicq.ResourceContext[Resource]) chan Event 
 		// Simulate processing
 		now := time.Now().UnixNano()
 		select {
-		case <-time.After(time.Duration(rand.Intn(1000)) * time.Millisecond):
-			out <- Event{Message: fmt.Sprintf("%v %s => %s with resource %v, took %s", at.Animal.Order, at.Animal.Name, at.Animal.Data, ctx.Resource, time.Since(time.Unix(0, now)).String())}
+		case <-time.After(time.Duration(500) * time.Millisecond):
+			out <- Event{Message: fmt.Sprintf("%v %s => %s started after %s and took %s", at.Animal.Order, at.Animal.Name, at.Animal.Data, time.Since(ctx.Resource.StartTime).String(), time.Since(time.Unix(0, now)).String())}
 		case <-ctx.Context.Done():
 			out <- Event{Message: "cancelled"}
 		}
@@ -45,7 +44,7 @@ func (at AnimalTask) Dispatch(ctx atomicq.ResourceContext[Resource]) chan Event 
 
 func main() {
 	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[Resource, Event]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, Resource{Type: "food"}, true) // true for async processing
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, Resource{StartTime: time.Now()}, 2) // 0 for sequential processing
 
 	outputChan := make(chan Event, 100)
 	dispatcher.Listen(outputChan)
