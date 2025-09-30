@@ -44,9 +44,9 @@ func (at AnimalTask) Dispatch(ctx atomicq.ResourceContext[Resource]) chan Event 
 
 func main() {
 	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[Resource, Event]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, Resource{StartTime: time.Now()}, 2) // 0 for sequential processing
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, Resource{StartTime: time.Now()}, 50) // 0 for sequential processing
 
-	outputChan := make(chan Event, 100)
+	outputChan := make(chan Event, 1)
 	dispatcher.Listen(outputChan)
 
 	// Create some animal tasks

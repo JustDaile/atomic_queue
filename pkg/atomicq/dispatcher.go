@@ -76,21 +76,21 @@ func (d *AtomicDispatcher[T, R, C]) Listen(out chan C) {
 		for {
 			item, ok := d.queue.Dequeue()
 			if ok {
-				resultChan := item.Dispatch(resCtx)
-				send := func() {
+				send := func(resultChan chan C) {
 					result := <-resultChan
 					if out != nil {
 						out <- result
 					}
 				}
 
-				// Execute based on pool configuration
 				switch d.poolSize {
 				case 0: // Sequential
-					send()
+					resultChan := item.Dispatch(resCtx)
+					send(resultChan)
 				case -1: // Unlimited
-					go send()
-				default: // Worker pool
+					resultChan := item.Dispatch(resCtx)
+					go send(resultChan)
+				default: // Worker pool - dispatch happens in worker, not here
 					d.sendToPool(item, resCtx, out)
 				}
 			}

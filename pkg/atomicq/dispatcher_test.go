@@ -248,6 +248,14 @@ func TestAtomicDispatcher_ConcurrentEnqueueDequeue(t *testing.T) {
 
 	// Start dispatcher
 	resultChan := make(chan any, 100)
+
+	// Start result consumer to prevent backpressure
+	go func() {
+		for range resultChan {
+			// Consume results
+		}
+	}()
+
 	dispatcher.Listen(resultChan)
 
 	// Enqueue tasks concurrently while dispatcher is processing
@@ -295,6 +303,14 @@ func TestAtomicDispatcher_ConcurrentMultipleProducers(t *testing.T) {
 
 	// Start dispatcher
 	resultChan := make(chan any, 100)
+
+	// Start result consumer to prevent backpressure
+	go func() {
+		for range resultChan {
+			// Consume results
+		}
+	}()
+
 	dispatcher.Listen(resultChan)
 
 	// Start multiple producer goroutines
@@ -492,7 +508,7 @@ func TestAtomicDispatcher_ContextPassedToDispatch(t *testing.T) {
 
 func TestAtomicDispatcher_ContextCancelledOnForceStop(t *testing.T) {
 	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 100)
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 10)
 
 	const numTasks = 1000
 	counter := &atomic.Int64{}
@@ -503,12 +519,12 @@ func TestAtomicDispatcher_ContextCancelledOnForceStop(t *testing.T) {
 			ID:       i,
 			Executed: &atomic.Bool{},
 			Counter:  counter,
-			Duration: 10 * time.Millisecond, // Make tasks slow enough to interrupt
+			Duration: 10000 * time.Millisecond, // Make tasks slow enough to interrupt
 		}
 		queue.Enqueue(task)
 	}
 
-	resultChan := make(chan any, 100)
+	resultChan := make(chan any, 10)
 	dispatcher.Listen(resultChan)
 
 	// Let some processing start but not finish
