@@ -4,22 +4,24 @@ import "sync"
 
 // Queue represents a generic queue interface.
 type Queue[T any] interface {
-	Enqueue(item T)
-	Dequeue() (T, bool)
-	Peek() (T, bool)
-	Len() int
-	IsEmpty() bool
-	Clear()
-	ToSlice() []T
+	Enqueue(item T)     // Add an item to the queue
+	Dequeue() (T, bool) // Remove and return an item from the queue
+	Peek() (T, bool)    // Peek at the front item without removing it
+	Len() int           // Return the number of items in the queue
+	IsEmpty() bool      // Check if the queue is empty
+	Clear()             // Clear all items from the queue
+	ToSlice() []T       // Return a slice copy of the queue's items
 }
 
 // AtomicQueue is a thread-safe FIFO queue.
+// T: Type of items stored in the queue
 type AtomicQueue[T any] struct {
 	items []T
 	m     *sync.RWMutex
 }
 
 // NewAtomicQueue creates a new empty AtomicQueue.
+// T: Type of items stored in the queue
 func NewAtomicQueue[T any]() AtomicQueue[T] {
 	return AtomicQueue[T]{m: &sync.RWMutex{}}
 }
@@ -32,6 +34,7 @@ func (q *AtomicQueue[T]) Enqueue(item T) {
 }
 
 // Dequeue removes and returns the item at the front of the queue.
+// Returns the item and true if successful, or zero value and false if the queue is empty.
 func (q *AtomicQueue[T]) Dequeue() (T, bool) {
 	var zero T
 	q.m.Lock()
@@ -45,6 +48,7 @@ func (q *AtomicQueue[T]) Dequeue() (T, bool) {
 }
 
 // Peek returns the item at the front of the queue without removing it.
+// Returns the item and true if successful, or zero value and false if the queue is empty.
 func (q *AtomicQueue[T]) Peek() (T, bool) {
 	var zero T
 	q.m.RLock()

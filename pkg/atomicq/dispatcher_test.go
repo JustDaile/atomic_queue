@@ -2,6 +2,7 @@ package atomicq_test
 
 import (
 	"fmt"
+	"math/rand"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -185,12 +186,13 @@ func TestAtomicDispatcher_ConcurrencyRaceCondition(t *testing.T) {
 	// Run this test multiple times to catch race conditions
 	for run := 0; run < 10; run++ {
 		t.Run(fmt.Sprintf("run_%d", run), func(t *testing.T) {
-			queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-			dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 5)
+			numProducers := rand.Intn(5) + 3 // Between 3 and 7 producers
 
-			const numProducers = 5
-			const tasksPerProducer = 20
-			const totalTasks = numProducers * tasksPerProducer
+			queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
+			dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", int64(numProducers))
+
+			tasksPerProducer := rand.Intn(20) + 10 // Between 10 and 30 tasks each
+			totalTasks := numProducers * tasksPerProducer
 
 			counter := &atomic.Int64{}
 			var wg sync.WaitGroup
@@ -222,7 +224,8 @@ func TestAtomicDispatcher_ConcurrencyRaceCondition(t *testing.T) {
 			wg.Wait()
 
 			// Wait for all tasks to be processed
-			time.Sleep(100 * time.Millisecond)
+			d := 80 + totalTasks
+			time.Sleep(time.Duration(d) * time.Millisecond)
 
 			assert.Equal(t, int64(totalTasks), counter.Load(), "All tasks should be processed exactly once")
 		})
@@ -707,4 +710,88 @@ func (t *ConcurrencyTrackingTask) Dispatch(ctx atomicq.ResourceContext[any]) cha
 		resultChan <- t.ID
 	}()
 	return resultChan
+}
+
+// BenchmarkSequentialDispatch benchmarks sequential processing of tasks
+func BenchmarkSequentialDispatch(b *testing.B) {
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, nil, 0) // maxConcurrent = 0 for sequential
+
+	results := make(chan any, b.N)
+	dispatcher.Listen(results)
+
+	// System info
+	b.Logf("System: GOOS=%s, GOARCH=%s, NumCPU=%d", runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
+
+	initialGoroutines := runtime.NumGoroutine()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		task := &TestTask{
+			ID:       i,
+			Executed: &atomic.Bool{},
+			Counter:  &atomic.Int64{},
+			Duration: 1 * time.Millisecond, // Short duration for benchmark
+		}
+		queue.Enqueue(task)
+	}
+
+	// Wait for all results
+	for i := 0; i < b.N; i++ {
+		<-results
+	}
+	dispatcher.ForceStop()
+
+	finalGoroutines := runtime.NumGoroutine()
+	b.ReportMetric(float64(finalGoroutines-initialGoroutines), "goroutines_delta")
+}
+
+// BenchmarkConcurrentDispatch benchmarks concurrent processing of tasks
+func BenchmarkConcurrentDispatch(b *testing.B) {
+	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
+	dispatcher := atomicq.NewAtomicDispatcher(&queue, nil, 10) // maxConcurrent = 10
+
+	results := make(chan any, b.N)
+	dispatcher.Listen(results)
+
+	// System info
+	b.Logf("System: GOOS=%s, GOARCH=%s, NumCPU=%d", runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
+
+	initialGoroutines := runtime.NumGoroutine()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		task := &TestTask{
+			ID:       i,
+			Executed: &atomic.Bool{},
+			Counter:  &atomic.Int64{},
+			Duration: 1 * time.Millisecond,
+		}
+		queue.Enqueue(task)
+	}
+
+	// Wait for all results
+	for i := 0; i < b.N; i++ {
+		<-results
+	}
+	dispatcher.ForceStop()
+
+	finalGoroutines := runtime.NumGoroutine()
+	b.ReportMetric(float64(finalGoroutines-initialGoroutines), "goroutines_delta")
+}
+
+// BenchmarkEnqueueDequeue benchmarks the queue operations
+func BenchmarkEnqueueDequeue(b *testing.B) {
+	queue := atomicq.NewAtomicQueue[int]()
+
+	// System info
+	b.Logf("System: GOOS=%s, GOARCH=%s, NumCPU=%d", runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
+
+	initialGoroutines := runtime.NumGoroutine()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		queue.Enqueue(i)
+		_, _ = queue.Dequeue()
+	}
+
+	finalGoroutines := runtime.NumGoroutine()
+	b.ReportMetric(float64(finalGoroutines-initialGoroutines), "goroutines_delta")
 }

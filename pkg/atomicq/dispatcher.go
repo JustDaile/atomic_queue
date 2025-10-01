@@ -10,31 +10,43 @@ import (
 type Signal string
 
 const (
-	StopSignal      Signal = "stop"
+	// StopSignal indicates the dispatcher should stop processing but does not cancel ongoing tasks.
+	StopSignal Signal = "stop"
+	// ForceStopSignal indicates the dispatcher should stop processing and cancel ongoing tasks.
 	ForceStopSignal Signal = "force_stop"
 )
 
+// ResourceContext provides context and resources for dispatchable items.
+// R: Type of the shared resource used during dispatch
 type ResourceContext[R any] struct {
-	Resource R
-	Context  context.Context
+	Resource R               // Shared resource for dispatching
+	Context  context.Context // Context for cancellation
 }
 
 // Dispatchable represents an item that can be dispatched to produce a result of type C.
+// R: Type of the shared resource used during dispatch
+// C: Type of the result produced by dispatching the item
 type Dispatchable[R any, C any] interface {
-	Dispatch(ctx ResourceContext[R]) chan C
+	Dispatch(ctx ResourceContext[R]) chan C // Dispatch processes the item and returns a channel for the result
 }
 
 // AtomicDispatcher is a dispatcher that processes items from a queue.
+// T: Type of the queue containing dispatchable items
+// R: Type of the shared resource used during dispatch
+// C: Type of the result produced by dispatching an item
 type AtomicDispatcher[T Queue[Dispatchable[R, C]], R any, C any] struct {
-	queue         T
-	s             chan Signal
-	r             R
+	queue         T             // Queue of dispatchable items
+	s             chan Signal   // Channel for control signals
+	r             R             // Shared resource for dispatching
 	semaphore     chan struct{} // Limits concurrent async sends
-	maxConcurrent int64
-	jobsRunning   atomic.Int64 // Tracks number of currently running jobs
+	maxConcurrent int64         // Max concurrent async sends, 0 for sequential processing
+	jobsRunning   atomic.Int64  // Tracks number of currently running jobs
 }
 
-// NewAtomicDispatcher creates a new dispatcher.
+// NewAtomicDispatcher creates a new dispatcher
+// queue: Queue of dispatchable items
+// res: Shared resource for dispatching
+// maxConcurrent: Maximum number of concurrent dispatches
 // maxConcurrent=0: Sequential processing, predictable resource usage
 // maxConcurrent>0: Concurrent processing with limit, higher throughput, more resources
 func NewAtomicDispatcher[T Queue[Dispatchable[R, C]], R any, C any](queue T, res R, maxConcurrent int64) AtomicDispatcher[T, R, C] {
@@ -54,6 +66,7 @@ func NewAtomicDispatcher[T Queue[Dispatchable[R, C]], R any, C any](queue T, res
 }
 
 // Listen awaits and processes items from the queue.
+// out: Channel to send processed results
 func (d *AtomicDispatcher[T, R, C]) Listen(out chan C) {
 	go func() {
 		var signal Signal
@@ -109,15 +122,19 @@ func (d *AtomicDispatcher[T, R, C]) Listen(out chan C) {
 }
 
 // Stop signals the dispatcher to stop processing after the queue is empty.
+// doesn't cancel ongoing tasks.
 func (d *AtomicDispatcher[T, R, C]) Stop() {
 	d.s <- StopSignal
 }
 
 // ForceStop signals the dispatcher to stop processing immediately.
+// cancels ongoing tasks.
 func (d *AtomicDispatcher[T, R, C]) ForceStop() {
 	d.s <- ForceStopSignal
 }
 
+// GetInflight returns the number of currently running jobs.
+// useful for graceful shutdowns.
 func (d *AtomicDispatcher[T, R, C]) GetInflight() int64 {
 	return d.jobsRunning.Load()
 }
