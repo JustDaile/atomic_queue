@@ -48,7 +48,7 @@ func (at AnimalTask) Dispatch(ctx atomic_queue.ResourceContext[Resource]) chan E
 }
 
 func main() {
-	dispatcher := atomic_queue.NewAtomicDispatcher[Resource, Event](Resource{StartTime: time.Now()}, 5) // 0 for sequential processing
+	dispatcher := atomic_queue.NewAtomicDispatcher[Resource, Event](Resource{StartTime: time.Now(), Peers: &atomic.Int64{}}, 5) // 0 for sequential processing
 
 	outputChan := make(chan Event, 1)
 	dispatcher.Listen(outputChan)
