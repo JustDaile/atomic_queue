@@ -6,11 +6,21 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
+	"time"
 
 	"bitbucket.org/justdaile/atomic_queue"
 )
 
-var dispatcher = atomic_queue.NewAtomicDispatcher[any, any](nil, 0)
+type ImageTaskResource struct {
+	FilesProcessed *atomic.Int64
+}
+
+var sharedResource = ImageTaskResource{
+	FilesProcessed: new(atomic.Int64),
+}
+
+var dispatcher = atomic_queue.NewAtomicDispatcher[ImageTaskResource, any](sharedResource, 3)
 var results = make(chan any)
 
 func uploadHandler(w http.ResponseWriter, r *http.Request) {
@@ -36,9 +46,9 @@ func uploadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer outFile.Close()
 	io.Copy(outFile, file)
-	dispatcher.Queue.Enqueue(ImageResizeTask{FilePath: filePath})
-	dispatcher.Queue.Enqueue(ImageGreyscaleTask{FilePath: filePath})
-	dispatcher.Queue.Enqueue(ImageMirrorTask{FilePath: filePath})
+	dispatcher.Queue.Enqueue(ImageResizeTask{FilePath: filePath, Task: &Task{}})
+	dispatcher.Queue.Enqueue(ImageGreyscaleTask{FilePath: filePath, Task: &Task{}})
+	dispatcher.Queue.Enqueue(ImageMirrorTask{FilePath: filePath, Task: &Task{}})
 	fmt.Fprintf(w, "Uploaded %s and queued for processing\n", header.Filename)
 }
 
@@ -47,7 +57,11 @@ func main() {
 	go dispatcher.Listen(results)
 	go func() {
 		for result := range results {
-			fmt.Println(result)
+			if task, ok := result.(*Task); ok {
+				fmt.Printf("Processed task %d - in %v\n", sharedResource.FilesProcessed.Load(), time.Since(task.StartTime))
+			} else {
+				fmt.Printf("Result: %v - total processed: %d\n", result, sharedResource.FilesProcessed.Load())
+			}
 		}
 	}()
 	fmt.Println("Image server running on :8080. POST images to /upload")

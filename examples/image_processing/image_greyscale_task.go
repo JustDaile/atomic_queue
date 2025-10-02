@@ -8,17 +8,22 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"bitbucket.org/justdaile/atomic_queue"
 )
 
 type ImageGreyscaleTask struct {
+	*Task
 	FilePath string
 }
 
-func (t ImageGreyscaleTask) Dispatch(ctx atomic_queue.ResourceContext[any]) chan any {
+func (t ImageGreyscaleTask) Dispatch(ctx atomic_queue.ResourceContext[ImageTaskResource]) chan any {
 	out := make(chan any, 1)
+	t.StartTime = time.Now()
 	go func() {
+		defer func() { t.EndTime = time.Now() }()
+		ctx.Resource.FilesProcessed.Add(1)
 		file, err := os.Open(t.FilePath)
 		if err != nil {
 			out <- fmt.Sprintf("Error opening %s: %v", t.FilePath, err)
@@ -57,7 +62,7 @@ func (t ImageGreyscaleTask) Dispatch(ctx atomic_queue.ResourceContext[any]) chan
 			close(out)
 			return
 		}
-		out <- fmt.Sprintf("Processed greyscale: %s", filepath.Base(outPath))
+		out <- t.Task
 		close(out)
 	}()
 	return out
