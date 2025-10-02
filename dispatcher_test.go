@@ -1,4 +1,4 @@
-package atomicq_test
+package atomic_queue_test
 
 import (
 	"fmt"
@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"bitbucket.org/justdaile/atomic_queue/pkg/atomicq"
+	"bitbucket.org/justdaile/atomic_queue"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -23,7 +23,7 @@ type TestTask struct {
 	Duration  time.Duration
 }
 
-func (t *TestTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
+func (t *TestTask) Dispatch(ctx atomic_queue.ResourceContext[any]) chan any {
 	resultChan := make(chan any, 1)
 	go func() {
 		defer close(resultChan)
@@ -57,7 +57,7 @@ type SlowTask struct {
 	Duration time.Duration
 }
 
-func (t *SlowTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
+func (t *SlowTask) Dispatch(ctx atomic_queue.ResourceContext[any]) chan any {
 	resultChan := make(chan any, 1)
 	go func() {
 		defer close(resultChan)
@@ -82,7 +82,7 @@ type ConcurrentTask struct {
 	FinishedCounter *atomic.Int64
 }
 
-func (t *ConcurrentTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
+func (t *ConcurrentTask) Dispatch(ctx atomic_queue.ResourceContext[any]) chan any {
 	resultChan := make(chan any, 1)
 	go func() {
 		defer close(resultChan)
@@ -102,7 +102,7 @@ type PanicTask struct {
 	ID int
 }
 
-func (t *PanicTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
+func (t *PanicTask) Dispatch(ctx atomic_queue.ResourceContext[any]) chan any {
 	resultChan := make(chan any, 1)
 	go func() {
 		defer func() {
@@ -117,8 +117,7 @@ func (t *PanicTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
 }
 
 func TestAtomicDispatcher_Sequential_Basic(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 0) // Sequential
+	dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 0) // Sequential
 
 	counter := &atomic.Int64{}
 	task := &TestTask{
@@ -127,7 +126,7 @@ func TestAtomicDispatcher_Sequential_Basic(t *testing.T) {
 		Counter:  counter,
 	}
 
-	queue.Enqueue(task)
+	dispatcher.Enqueue(task)
 	resultChan := make(chan any, 10)
 	dispatcher.Listen(resultChan)
 
@@ -147,8 +146,7 @@ func TestAtomicDispatcher_Sequential_Basic(t *testing.T) {
 }
 
 func TestAtomicDispatcher_Concurrent_SemaphoreLimit(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 3) // Max 3 concurrent
+	dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 3) // Max 3 concurrent
 
 	const numTasks = 10
 	startedCounter := &atomic.Int64{}
@@ -162,7 +160,7 @@ func TestAtomicDispatcher_Concurrent_SemaphoreLimit(t *testing.T) {
 			StartedCounter:  startedCounter,
 			FinishedCounter: finishedCounter,
 		}
-		queue.Enqueue(task)
+		dispatcher.Enqueue(task)
 	}
 
 	resultChan := make(chan any, numTasks)
@@ -186,10 +184,8 @@ func TestAtomicDispatcher_ConcurrencyRaceCondition(t *testing.T) {
 	// Run this test multiple times to catch race conditions
 	for run := 0; run < 10; run++ {
 		t.Run(fmt.Sprintf("run_%d", run), func(t *testing.T) {
-			numProducers := rand.Intn(5) + 3 // Between 3 and 7 producers
-
-			queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-			dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", int64(numProducers))
+			dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 5)
+			numProducers := 5
 
 			tasksPerProducer := rand.Intn(20) + 10 // Between 10 and 30 tasks each
 			totalTasks := numProducers * tasksPerProducer
@@ -211,7 +207,7 @@ func TestAtomicDispatcher_ConcurrencyRaceCondition(t *testing.T) {
 							Executed: &atomic.Bool{},
 							Counter:  counter,
 						}
-						queue.Enqueue(task)
+						dispatcher.Enqueue(task)
 						// Small random delay to increase chance of race conditions
 						if i%5 == 0 {
 							time.Sleep(time.Microsecond)
@@ -233,8 +229,7 @@ func TestAtomicDispatcher_ConcurrencyRaceCondition(t *testing.T) {
 }
 
 func TestAtomicDispatcher_DeadlockPrevention(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 2) // Small semaphore
+	dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 2) // Small semaphore
 
 	// Create tasks that would potentially cause deadlocks
 	const numTasks = 100
@@ -247,7 +242,7 @@ func TestAtomicDispatcher_DeadlockPrevention(t *testing.T) {
 			Counter:  counter,
 			Duration: time.Millisecond, // Short duration
 		}
-		queue.Enqueue(task)
+		dispatcher.Enqueue(task)
 	}
 
 	// Use small result channel to test backpressure
@@ -280,8 +275,7 @@ func TestAtomicDispatcher_DeadlockPrevention(t *testing.T) {
 }
 
 func TestAtomicDispatcher_StopGraceful(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 3)
+	dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 3)
 
 	counter := &atomic.Int64{}
 	const numTasks = 50
@@ -293,7 +287,7 @@ func TestAtomicDispatcher_StopGraceful(t *testing.T) {
 			Executed: &atomic.Bool{},
 			Counter:  counter,
 		}
-		queue.Enqueue(task)
+		dispatcher.Enqueue(task)
 	}
 
 	resultChan := make(chan any, numTasks)
@@ -316,12 +310,11 @@ func TestAtomicDispatcher_StopGraceful(t *testing.T) {
 
 	// All tasks should be processed since Stop() waits for queue to be empty
 	assert.Equal(t, int64(numTasks), counter.Load())
-	assert.True(t, queue.IsEmpty())
+	assert.True(t, dispatcher.IsEmpty())
 }
 
 func TestAtomicDispatcher_ForceStopImmediate(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 2)
+	dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 2)
 
 	completedCounter := &atomic.Int64{}
 	cancelledCounter := &atomic.Int64{}
@@ -335,7 +328,7 @@ func TestAtomicDispatcher_ForceStopImmediate(t *testing.T) {
 			Counter:  completedCounter, // This will count completed tasks
 			Duration: 50 * time.Millisecond,
 		}
-		queue.Enqueue(task)
+		dispatcher.Enqueue(task)
 	}
 
 	resultChan := make(chan any, numTasks)
@@ -393,8 +386,7 @@ func TestAtomicDispatcher_GoroutineLeakPrevention(t *testing.T) {
 
 	// Test multiple dispatcher lifecycles
 	for i := 0; i < 5; i++ {
-		queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-		dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 3)
+		dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 3)
 
 		// Add some tasks
 		counter := &atomic.Int64{}
@@ -404,7 +396,7 @@ func TestAtomicDispatcher_GoroutineLeakPrevention(t *testing.T) {
 				Executed: &atomic.Bool{},
 				Counter:  counter,
 			}
-			queue.Enqueue(task)
+			dispatcher.Enqueue(task)
 		}
 
 		resultChan := make(chan any, 20)
@@ -441,8 +433,7 @@ func TestAtomicDispatcher_GoroutineLeakPrevention(t *testing.T) {
 }
 
 func TestAtomicDispatcher_SemaphoreReleaseOnPanic(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 2)
+	dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 2)
 
 	// Create a task that panics
 	panicTask := &PanicTask{ID: 1}
@@ -452,8 +443,8 @@ func TestAtomicDispatcher_SemaphoreReleaseOnPanic(t *testing.T) {
 		Counter:  &atomic.Int64{},
 	}
 
-	queue.Enqueue(panicTask)
-	queue.Enqueue(normalTask)
+	dispatcher.Enqueue(panicTask)
+	dispatcher.Enqueue(normalTask)
 
 	resultChan := make(chan any, 10)
 	go func() {
@@ -472,8 +463,7 @@ func TestAtomicDispatcher_SemaphoreReleaseOnPanic(t *testing.T) {
 }
 
 func TestAtomicDispatcher_ContextCancellation(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 3)
+	dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 3)
 
 	counter := &atomic.Int64{}
 	const numTasks = 10 // Fewer tasks for more reliable cancellation testing
@@ -486,7 +476,7 @@ func TestAtomicDispatcher_ContextCancellation(t *testing.T) {
 			Counter:  counter,
 			Duration: 50 * time.Millisecond, // Long enough to be interrupted
 		}
-		queue.Enqueue(task)
+		dispatcher.Enqueue(task)
 	}
 
 	resultChan := make(chan any, numTasks)
@@ -520,8 +510,7 @@ func TestAtomicDispatcher_HighConcurrencyStress(t *testing.T) {
 		t.Skip("Skipping stress test in short mode")
 	}
 
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 10)
+	dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 10)
 
 	const numTasks = 1000
 	counter := &atomic.Int64{}
@@ -535,7 +524,7 @@ func TestAtomicDispatcher_HighConcurrencyStress(t *testing.T) {
 				Counter:  counter,
 				Duration: time.Microsecond * 100, // Very short duration
 			}
-			queue.Enqueue(task)
+			dispatcher.Enqueue(task)
 		}
 	}()
 
@@ -567,8 +556,7 @@ func TestAtomicDispatcher_HighConcurrencyStress(t *testing.T) {
 }
 
 func TestAtomicDispatcher_SemaphoreFairness(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 1) // Single slot
+	dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 1) // Single slot
 
 	const numTasks = 10
 	processingOrder := make([]int, 0, numTasks)
@@ -581,7 +569,7 @@ func TestAtomicDispatcher_SemaphoreFairness(t *testing.T) {
 			ProcessingOrder: &processingOrder,
 			Mutex:           &mu,
 		}
-		queue.Enqueue(task)
+		dispatcher.Enqueue(task)
 	}
 
 	resultChan := make(chan any, numTasks)
@@ -625,7 +613,7 @@ type OrderTask struct {
 	Mutex           *sync.Mutex
 }
 
-func (t *OrderTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
+func (t *OrderTask) Dispatch(ctx atomic_queue.ResourceContext[any]) chan any {
 	resultChan := make(chan any, 1)
 	go func() {
 		defer close(resultChan)
@@ -640,8 +628,7 @@ func (t *OrderTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
 }
 
 func TestAtomicDispatcher_ZeroConcurrency(t *testing.T) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, "test-resource", 0) // Sequential
+	dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 0) // Sequential
 
 	const numTasks = 20
 	counter := &atomic.Int64{}
@@ -656,7 +643,7 @@ func TestAtomicDispatcher_ZeroConcurrency(t *testing.T) {
 			CurrentConcurrent: currentConcurrent,
 			MaxConcurrent:     maxConcurrent,
 		}
-		queue.Enqueue(task)
+		dispatcher.Enqueue(task)
 	}
 
 	resultChan := make(chan any, numTasks)
@@ -686,7 +673,7 @@ type ConcurrencyTrackingTask struct {
 	MaxConcurrent     *atomic.Int64
 }
 
-func (t *ConcurrencyTrackingTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
+func (t *ConcurrencyTrackingTask) Dispatch(ctx atomic_queue.ResourceContext[any]) chan any {
 	resultChan := make(chan any, 1)
 	go func() {
 		defer close(resultChan)
@@ -714,8 +701,7 @@ func (t *ConcurrencyTrackingTask) Dispatch(ctx atomicq.ResourceContext[any]) cha
 
 // BenchmarkSequentialDispatch benchmarks sequential processing of tasks
 func BenchmarkSequentialDispatch(b *testing.B) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, nil, 0) // maxConcurrent = 0 for sequential
+	dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 0) // maxConcurrent = 0 for sequential
 
 	results := make(chan any, b.N)
 	dispatcher.Listen(results)
@@ -732,7 +718,7 @@ func BenchmarkSequentialDispatch(b *testing.B) {
 			Counter:  &atomic.Int64{},
 			Duration: 1 * time.Millisecond, // Short duration for benchmark
 		}
-		queue.Enqueue(task)
+		dispatcher.Enqueue(task)
 	}
 
 	// Wait for all results
@@ -747,8 +733,7 @@ func BenchmarkSequentialDispatch(b *testing.B) {
 
 // BenchmarkConcurrentDispatch benchmarks concurrent processing of tasks
 func BenchmarkConcurrentDispatch(b *testing.B) {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[any, any]]()
-	dispatcher := atomicq.NewAtomicDispatcher(&queue, nil, 10) // maxConcurrent = 10
+	dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 10) // maxConcurrent = 10
 
 	results := make(chan any, b.N)
 	dispatcher.Listen(results)
@@ -765,7 +750,7 @@ func BenchmarkConcurrentDispatch(b *testing.B) {
 			Counter:  &atomic.Int64{},
 			Duration: 1 * time.Millisecond,
 		}
-		queue.Enqueue(task)
+		dispatcher.Enqueue(task)
 	}
 
 	// Wait for all results
@@ -780,7 +765,7 @@ func BenchmarkConcurrentDispatch(b *testing.B) {
 
 // BenchmarkEnqueueDequeue benchmarks the queue operations
 func BenchmarkEnqueueDequeue(b *testing.B) {
-	queue := atomicq.NewAtomicQueue[int]()
+	queue := atomic_queue.NewAtomicQueue[int]()
 
 	// System info
 	b.Logf("System: GOOS=%s, GOARCH=%s, NumCPU=%d", runtime.GOOS, runtime.GOARCH, runtime.NumCPU())

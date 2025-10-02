@@ -1,4 +1,4 @@
-package atomicq
+package atomic_queue
 
 import (
 	"context"
@@ -31,13 +31,10 @@ type Dispatchable[R any, C any] interface {
 }
 
 // AtomicDispatcher is a dispatcher that processes items from a queue.
-// T: Type of the queue containing dispatchable items
-// R: Type of the shared resource used during dispatch
-// C: Type of the result produced by dispatching an item
-type AtomicDispatcher[T Queue[Dispatchable[R, C]], R any, C any] struct {
-	queue         T             // Queue of dispatchable items
-	s             chan Signal   // Channel for control signals
-	r             R             // Shared resource for dispatching
+type AtomicDispatcher[R any, C any] struct {
+	Queue[Dispatchable[R, C]]
+	s             chan Signal
+	r             R
 	semaphore     chan struct{} // Limits concurrent async sends
 	maxConcurrent int64         // Max concurrent async sends, 0 for sequential processing
 	jobsRunning   atomic.Int64  // Tracks number of currently running jobs
@@ -49,14 +46,15 @@ type AtomicDispatcher[T Queue[Dispatchable[R, C]], R any, C any] struct {
 // maxConcurrent: Maximum number of concurrent dispatches
 // maxConcurrent=0: Sequential processing, predictable resource usage
 // maxConcurrent>0: Concurrent processing with limit, higher throughput, more resources
-func NewAtomicDispatcher[T Queue[Dispatchable[R, C]], R any, C any](queue T, res R, maxConcurrent int64) AtomicDispatcher[T, R, C] {
+func NewAtomicDispatcher[R any, C any](res R, maxConcurrent int64) AtomicDispatcher[R, C] {
 	var semaphore chan struct{}
 	if maxConcurrent > 0 {
 		semaphore = make(chan struct{}, maxConcurrent)
 	}
 
-	return AtomicDispatcher[T, R, C]{
-		queue:         queue,
+	N := NewAtomicQueue[Dispatchable[R, C]]()
+	return AtomicDispatcher[R, C]{
+		Queue:         &N,
 		s:             make(chan Signal, 1), // Buffered channel to prevent blocking
 		r:             res,
 		semaphore:     semaphore,
@@ -66,8 +64,7 @@ func NewAtomicDispatcher[T Queue[Dispatchable[R, C]], R any, C any](queue T, res
 }
 
 // Listen awaits and processes items from the queue.
-// out: Channel to send processed results
-func (d *AtomicDispatcher[T, R, C]) Listen(out chan C) {
+func (d *AtomicDispatcher[R, C]) Listen(out chan C) {
 	go func() {
 		var signal Signal
 		ctx, cancel := context.WithCancel(context.Background())
@@ -87,7 +84,7 @@ func (d *AtomicDispatcher[T, R, C]) Listen(out chan C) {
 					if signal == ForceStopSignal || signal == StopSignal {
 						return
 					}
-					item, ok := d.queue.Dequeue()
+					item, ok := d.Queue.Dequeue()
 					if !ok {
 						return
 					}
@@ -109,11 +106,11 @@ func (d *AtomicDispatcher[T, R, C]) Listen(out chan C) {
 						trySend()
 					}()
 				}
-				if signal == StopSignal && d.queue.IsEmpty() || signal == ForceStopSignal {
+				if signal == StopSignal && d.Queue.IsEmpty() || signal == ForceStopSignal {
 					cancel()
 					return
 				}
-				if d.queue.IsEmpty() {
+				if d.Queue.IsEmpty() {
 					time.Sleep(100 * time.Millisecond) // Avoid busy waiting
 				}
 			}
@@ -122,19 +119,15 @@ func (d *AtomicDispatcher[T, R, C]) Listen(out chan C) {
 }
 
 // Stop signals the dispatcher to stop processing after the queue is empty.
-// doesn't cancel ongoing tasks.
-func (d *AtomicDispatcher[T, R, C]) Stop() {
+func (d *AtomicDispatcher[R, C]) Stop() {
 	d.s <- StopSignal
 }
 
 // ForceStop signals the dispatcher to stop processing immediately.
-// cancels ongoing tasks.
-func (d *AtomicDispatcher[T, R, C]) ForceStop() {
+func (d *AtomicDispatcher[R, C]) ForceStop() {
 	d.s <- ForceStopSignal
 }
 
-// GetInflight returns the number of currently running jobs.
-// useful for graceful shutdowns.
-func (d *AtomicDispatcher[T, R, C]) GetInflight() int64 {
+func (d *AtomicDispatcher[R, C]) GetInflight() int64 {
 	return d.jobsRunning.Load()
 }

@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"bitbucket.org/justdaile/atomic_queue/pkg/atomicq"
+	"bitbucket.org/justdaile/atomic_queue"
 )
 
 type Animal[T any] struct {
@@ -28,7 +28,7 @@ type Resource struct {
 	Peers     *atomic.Int64
 }
 
-func (at AnimalTask) Dispatch(ctx atomicq.ResourceContext[Resource]) chan Event {
+func (at AnimalTask) Dispatch(ctx atomic_queue.ResourceContext[Resource]) chan Event {
 	out := make(chan Event, 1)
 	go func() {
 		ctx.Resource.Peers.Add(1)
@@ -48,12 +48,7 @@ func (at AnimalTask) Dispatch(ctx atomicq.ResourceContext[Resource]) chan Event 
 }
 
 func main() {
-	queue := atomicq.NewAtomicQueue[atomicq.Dispatchable[Resource, Event]]()
-	dispatcher := atomicq.NewAtomicDispatcher(
-		&queue,
-		Resource{StartTime: time.Now(), Peers: &atomic.Int64{}},
-		10,
-	)
+	dispatcher := atomic_queue.NewAtomicDispatcher[Resource, Event](Resource{StartTime: time.Now()}, 5) // 0 for sequential processing
 
 	outputChan := make(chan Event, 1)
 	dispatcher.Listen(outputChan)
@@ -67,7 +62,7 @@ func main() {
 	// Enqueue animal tasks
 	for _, animal := range animals {
 		task := AnimalTask{Animal: animal}
-		queue.Enqueue(task)
+		dispatcher.Enqueue(task)
 		println("Enqueued:", animal.Name)
 	}
 

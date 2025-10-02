@@ -1,4 +1,4 @@
-package atomicq
+package atomic_queue
 
 import "sync"
 
