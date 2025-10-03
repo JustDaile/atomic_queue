@@ -1,4 +1,4 @@
-module bitbucket.org/justdaile/atomic_queue
+module github.com/justdaile/atomic_queue
 
 go 1.24.2
 

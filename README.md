@@ -14,7 +14,7 @@ A high-performance, thread-safe queue and dispatcher library for Go. Designed fo
 ### Installation
 Add to your Go project:
 ```bash
-go get bitbucket.org/justdaile/atomic_queue
+go get github.com/justdaile/atomic_queue
 ```
 
 ### Basic Example
@@ -22,7 +22,7 @@ go get bitbucket.org/justdaile/atomic_queue
 package main
 
 import (
-    "bitbucket.org/justdaile/atomic_queue"
+    "github.com/justdaile/atomic_queue"
     "fmt"
     "time"
 )
@@ -106,4 +106,4 @@ atomic_queue/
 MIT
 
 ## Author
-[justdaile](https://bitbucket.org/justdaile/)
+[justdaile](https://github.com/justdaile/)
