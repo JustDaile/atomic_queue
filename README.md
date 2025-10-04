@@ -44,7 +44,7 @@ func (t MyTask) Dispatch(ctx atomicq.ResourceContext[any]) chan any {
 func main() {
     dispatcher := NewAtomicDispatcher[any, any](nil, 4) // 4 concurrent
     for i := 0; i < 10; i++ {
-        dispatcher.Queue.Enqueue(MyTask{ID: i})
+        dispatcher.Enqueue(MyTask{ID: i})
     }
     results := make(chan any, 10)
     dispatcher.Listen(results)
@@ -88,14 +88,11 @@ go test -v -bench=. .
 ## Project Structure
 ```
 atomic_queue/
-├── main.go
 ├── go.mod
-├── pkg/
-│   └── atomicq/
-│       ├── queue.go
-│       ├── dispatcher.go
-│       ├── queue_test.go
-│       └── dispatcher_test.go
+├── queue.go
+├── dispatcher.go
+├── queue_test.go
+└── dispatcher_test.go
 └── examples/
     └── animals/
         ├── main.go
