@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"bitbucket.org/justdaile/atomic_queue"
+	"github.com/justdaile/atomic_queue"
 )
 
 type ImageTaskResource struct {
@@ -46,9 +46,9 @@ func uploadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer outFile.Close()
 	io.Copy(outFile, file)
-	dispatcher.Queue.Enqueue(ImageResizeTask{FilePath: filePath, Task: &Task{}})
-	dispatcher.Queue.Enqueue(ImageGreyscaleTask{FilePath: filePath, Task: &Task{}})
-	dispatcher.Queue.Enqueue(ImageMirrorTask{FilePath: filePath, Task: &Task{}})
+	dispatcher.Enqueue(ImageResizeTask{FilePath: filePath, Task: &Task{}})
+	dispatcher.Enqueue(ImageGreyscaleTask{FilePath: filePath, Task: &Task{}})
+	dispatcher.Enqueue(ImageMirrorTask{FilePath: filePath, Task: &Task{}})
 	fmt.Fprintf(w, "Uploaded %s and queued for processing\n", header.Filename)
 }
 

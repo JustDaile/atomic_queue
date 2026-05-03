@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"bitbucket.org/justdaile/atomic_queue"
+	"github.com/justdaile/atomic_queue"
 )
 
 type ImageResizeTask struct {
