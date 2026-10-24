@@ -20,141 +20,183 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-// Package atomic_queue provides a high-performance, thread-safe queue and dispatcher for concurrent task processing.
+// Package atomic_queue provides a thread-safe queue and dispatcher.
 package atomic_queue
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// Signal represents control signals for the dispatcher.
 type Signal string
 
 const (
-	// StopSignal indicates the dispatcher should stop processing but does not cancel ongoing tasks.
-	StopSignal Signal = "stop"
-	// ForceStopSignal indicates the dispatcher should stop processing and cancel ongoing tasks.
+	StopSignal      Signal = "stop"
 	ForceStopSignal Signal = "force_stop"
 )
 
-// ResourceContext provides context and resources for dispatchable items.
-// R: Type of the shared resource used during dispatch
 type ResourceContext[R any] struct {
-	Resource R               // Shared resource for dispatching
-	Context  context.Context // Context provided by the dispatcher for shutdown/cancellation
+	Resource R
+	Context  context.Context
 }
 
-// Dispatchable represents an item that can be dispatched to produce a result of type C.
-// R: Type of the shared resource used during dispatch
-// C: Type of the channel to produce when dispatching the item
 type Dispatchable[R any, C any] interface {
-	// Dispatch processes the item using the provided context and resources.
-	// ctx: Containing a dispatcher context and dynamic resource type.
-	// Returns a channel of type C that will receive the result of the dispatch.
 	Dispatch(ctx ResourceContext[R]) chan C
 }
 
-// AtomicDispatcher is a dispatcher that processes items from a queue.
+// AtomicDispatcher runs a bounded number of workers against its queue.
+// After Stop or ForceStop, callers must not enqueue further tasks.
+// Listen may be called once. The output channel is owned by the caller
+// and is never closed by the dispatcher.
+// Do not copy the dispatcher after first use.
 type AtomicDispatcher[R any, C any] struct {
 	Queue[Dispatchable[R, C]]
-	s             chan Signal
 	r             R
-	semaphore     chan struct{} // Limits concurrent async sends
-	maxConcurrent int64         // Max concurrent async sends, 0 for sequential processing
-	jobsRunning   atomic.Int64  // Tracks number of currently running jobs
+	maxConcurrent int64
+	jobsRunning   atomic.Int64
+
+	startOnce sync.Once
+	stopOnce  sync.Once
+	forceOnce sync.Once
+	stopCh    chan struct{}
+	forceCh   chan struct{}
+	doneCh    chan struct{}
 }
 
-// NewAtomicDispatcher creates a new dispatcher
-// queue: Queue of dispatchable items
-// res: Shared resource for dispatching
-// maxConcurrent: Maximum number of concurrent dispatches
-// maxConcurrent=0: Sequential processing, predictable resource usage
-// maxConcurrent>0: Concurrent processing with limit, higher throughput, more resources
+// NewAtomicDispatcher constructs a dispatcher. maxConcurrent <= 0 means
+// sequential execution; positive values select that many workers.
 func NewAtomicDispatcher[R any, C any](res R, maxConcurrent int64) AtomicDispatcher[R, C] {
-	var semaphore chan struct{}
-	if maxConcurrent > 0 {
-		semaphore = make(chan struct{}, maxConcurrent)
-	}
-
-	N := NewAtomicQueue[Dispatchable[R, C]]()
+	q := NewAtomicQueue[Dispatchable[R, C]]()
 	return AtomicDispatcher[R, C]{
-		Queue:         &N,
-		s:             make(chan Signal, 1), // Buffered channel to prevent blocking
+		Queue:         &q,
 		r:             res,
-		semaphore:     semaphore,
 		maxConcurrent: maxConcurrent,
-		jobsRunning:   atomic.Int64{},
+		stopCh:        make(chan struct{}),
+		forceCh:       make(chan struct{}),
+		doneCh:        make(chan struct{}),
 	}
 }
 
-// Listen awaits and processes items from the queue.
+// Listen starts workers once and returns immediately.
+// Stop drains all tasks already queued, waits for running tasks, then exits.
+// ForceStop cancels running tasks and terminates workers as soon as their
+// Dispatch calls cooperate (and blocked sends/receives are unblocked).
 func (d *AtomicDispatcher[R, C]) Listen(out chan C) {
-	go func() {
-		var signal Signal
-		ctx, cancel := context.WithCancel(context.Background())
-		resCtx := ResourceContext[R]{
-			Resource: d.r,
-			Context:  ctx,
-		}
-		for {
-			select {
-			case signal = <-d.s:
-				if signal == ForceStopSignal {
-					cancel()
-					return
-				}
-			default:
-				trySend := func() {
-					if signal == ForceStopSignal || signal == StopSignal {
-						return
-					}
-					item, ok := d.Queue.Dequeue()
-					if !ok {
-						return
-					}
-					d.jobsRunning.Add(1)
-					defer d.jobsRunning.Add(-1)
-					resultChan := item.Dispatch(resCtx)
-					result := <-resultChan
-					if out != nil {
-						out <- result
-					}
-				}
+	d.startOnce.Do(func() {
+		go d.run(out)
+	})
+}
 
-				if d.maxConcurrent == 0 {
-					trySend()
-				} else if d.jobsRunning.Load() < d.maxConcurrent {
-					go func() {
-						d.semaphore <- struct{}{}        // Acquire semaphore
-						defer func() { <-d.semaphore }() // Release semaphore
-						trySend()
-					}()
-				}
-				if signal == StopSignal && d.Queue.IsEmpty() || signal == ForceStopSignal {
-					cancel()
-					return
-				}
-				if d.Queue.IsEmpty() {
-					time.Sleep(100 * time.Millisecond) // Avoid busy waiting
-				}
-			}
+func (d *AtomicDispatcher[R, C]) run(out chan C) {
+	defer close(d.doneCh)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Cancellation must work even while all workers are blocked in Dispatch.
+	cancelWatchDone := make(chan struct{})
+	go func() {
+		select {
+		case <-d.forceCh:
+			cancel()
+		case <-cancelWatchDone:
 		}
 	}()
+	defer close(cancelWatchDone)
+
+	workerCount := d.maxConcurrent
+	if workerCount <= 0 {
+		workerCount = 1
+	}
+
+	var wg sync.WaitGroup
+	// A fixed worker pool bounds goroutine count even with a huge queue.
+	for i := int64(0); i < workerCount; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d.worker(ctx, out)
+		}()
+	}
+	wg.Wait()
 }
 
-// Stop signals the dispatcher to stop processing after the queue is empty.
+func (d *AtomicDispatcher[R, C]) worker(ctx context.Context, out chan C) {
+	resourceCtx := ResourceContext[R]{Resource: d.r, Context: ctx}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		// Give a requested force-stop priority over dequeuing more work.
+		if ctx.Err() != nil {
+			return
+		}
+
+		item, ok := d.Queue.Dequeue()
+		if !ok {
+			// Once graceful shutdown is requested and no tasks remain,
+			// this worker has nothing left to process.
+			select {
+			case <-d.stopCh:
+				return
+			default:
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-d.stopCh:
+				// Recheck queue before exiting.
+			case <-ticker.C:
+			}
+			continue
+		}
+
+		// A dequeued task is in flight even while Dispatch executes.
+		d.jobsRunning.Add(1)
+		func() {
+			defer d.jobsRunning.Add(-1)
+
+			if ctx.Err() != nil {
+				return
+			}
+			results := item.Dispatch(resourceCtx)
+			select {
+			case <-ctx.Done():
+				return
+			case result, ok := <-results:
+				if !ok || out == nil {
+					return
+				}
+				select {
+				case <-ctx.Done():
+				case out <- result:
+				}
+			}
+		}()
+	}
+}
+
+// Stop requests graceful shutdown. It is safe to call repeatedly and does not
+// wait for completion. Do not enqueue new tasks after calling Stop.
 func (d *AtomicDispatcher[R, C]) Stop() {
-	d.s <- StopSignal
+	d.stopOnce.Do(func() { close(d.stopCh) })
 }
 
-// ForceStop signals the dispatcher to stop processing immediately.
+// ForceStop requests cancellation. Dispatch implementations must respect
+// ResourceContext.Context for their underlying work to be interruptible.
+// It is safe to call repeatedly and does not wait for completion.
 func (d *AtomicDispatcher[R, C]) ForceStop() {
-	d.s <- ForceStopSignal
+	d.forceOnce.Do(func() { close(d.forceCh) })
 }
 
-// GetInflight returns the number of currently running jobs.
+// Done is closed when workers have all exited. Listen must be called first.
+// A task whose Dispatch method blocks without honoring cancellation can delay it.
+func (d *AtomicDispatcher[R, C]) Done() <-chan struct{} {
+	return d.doneCh
+}
+
 func (d *AtomicDispatcher[R, C]) GetInflight() int64 {
 	return d.jobsRunning.Load()
 }

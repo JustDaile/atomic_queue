@@ -84,7 +84,9 @@ func (q *AtomicQueue[T]) Peek() (T, bool) {
 
 // AtomicQueueFromSlice creates a new AtomicQueue initialized with the given items.
 func AtomicQueueFromSlice[T any](items []T) AtomicQueue[T] {
-	return AtomicQueue[T]{items: items, m: &sync.RWMutex{}}
+	cp := make([]T, len(items))
+	copy(cp, items)
+	return AtomicQueue[T]{items: cp, m: &sync.RWMutex{}}
 }
 
 // ToSlice returns a copy of the queue's items as a slice.

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"bitbucket.org/justdaile/atomic_queue"
+	"github.com/justdaile/atomic_queue"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -314,71 +314,58 @@ func TestAtomicDispatcher_StopGraceful(t *testing.T) {
 }
 
 func TestAtomicDispatcher_ForceStopImmediate(t *testing.T) {
-	dispatcher := atomic_queue.NewAtomicDispatcher[any, any]("test-resource", 2)
+	dispatcher := atomic_queue.NewAtomicDispatcher[any, any](
+		"test-resource", 2,
+	)
 
 	completedCounter := &atomic.Int64{}
-	cancelledCounter := &atomic.Int64{}
-	const numTasks = 20 // Fewer tasks so ForceStop can take effect
+	const numTasks = 20
 
-	// Add slow tasks
 	for i := range numTasks {
-		task := &SlowTask{
+		dispatcher.Enqueue(&SlowTask{
 			ID:       i,
 			Executed: &atomic.Bool{},
-			Counter:  completedCounter, // This will count completed tasks
+			Counter:  completedCounter,
 			Duration: 50 * time.Millisecond,
-		}
-		dispatcher.Enqueue(task)
+		})
 	}
 
 	resultChan := make(chan any, numTasks)
-	resultsReceived := make([]any, 0, numTasks)
-	var resultsMu sync.Mutex
-
-	go func() {
-		for result := range resultChan {
-			resultsMu.Lock()
-			resultsReceived = append(resultsReceived, result)
-			if result == "cancelled" {
-				cancelledCounter.Add(1)
-			}
-			resultsMu.Unlock()
-		}
-	}()
-
 	dispatcher.Listen(resultChan)
 
-	// Let some processing start - need more time to process a few tasks first
+	// Allow some tasks to finish before stopping.
 	time.Sleep(150 * time.Millisecond)
 
 	completedBeforeStop := completedCounter.Load()
-	cancelledBeforeStop := cancelledCounter.Load()
 
-	// Force stop
+	assert.Greater(t, completedBeforeStop, int64(0),
+		"Some tasks should complete before ForceStop")
+
+	assert.Less(t, completedBeforeStop, int64(numTasks),
+		"Not all tasks should complete before ForceStop")
+
 	dispatcher.ForceStop()
 
-	// Give time for any in-flight tasks to complete or get cancelled
-	time.Sleep(100 * time.Millisecond)
+	// Wait for dispatcher workers to terminate.
+	select {
+	case <-dispatcher.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("ForceStop did not terminate dispatcher")
+	}
 
 	completedAfterStop := completedCounter.Load()
-	cancelledAfterStop := cancelledCounter.Load()
 
-	resultsMu.Lock()
-	totalResults := len(resultsReceived)
-	resultsMu.Unlock()
+	t.Logf(
+		"Completed before stop: %d, after stop: %d",
+		completedBeforeStop,
+		completedAfterStop,
+	)
 
-	// Log the actual results for debugging
-	t.Logf("Results: Completed before stop: %d, Cancelled before stop: %d", completedBeforeStop, cancelledBeforeStop)
-	t.Logf("Results: Completed after stop: %d, Cancelled after stop: %d", completedAfterStop, cancelledAfterStop)
-	t.Logf("Total results received: %d", totalResults)
+	assert.Less(t, completedAfterStop, int64(numTasks),
+		"ForceStop should prevent remaining queued tasks from completing")
 
-	// Should have processed some but not all tasks before stop
-	assert.Greater(t, completedBeforeStop, int64(0), "Should have completed some tasks before stop")
-	assert.Less(t, completedBeforeStop, int64(numTasks), "Should not have completed ALL tasks before stop was called")
-
-	// ForceStop should cause remaining tasks to be cancelled, not completed
-	assert.Greater(t, cancelledAfterStop, int64(0), "ForceStop should have cancelled some tasks")
-	assert.Less(t, completedAfterStop, int64(numTasks), "Not all tasks should complete normally after ForceStop")
+	assert.Equal(t, int64(0), dispatcher.GetInflight(),
+		"No dispatcher jobs should remain in flight")
 }
 
 func TestAtomicDispatcher_GoroutineLeakPrevention(t *testing.T) {

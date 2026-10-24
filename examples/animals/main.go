@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"bitbucket.org/justdaile/atomic_queue"
+	"github.com/justdaile/atomic_queue"
 )
 
 type Animal[T any] struct {
